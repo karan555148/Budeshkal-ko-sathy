@@ -1,0 +1,102 @@
+[
+  {
+    "uid": "elder-001",
+    "email": "ram.bahadur@example.com",
+    "displayName": "Ram Bahadur Rai",
+    "phone": "+977 9812345678",
+    "dob": "1958-03-15",
+    "age": 68,
+    "gender": "male",
+    "district": "Kathmandu",
+    "role": "elderly",
+    "language": "ne",
+    "createdAt": "2025-11-01T08:00:00Z",
+    "medicalInfo": {
+      "bloodType": "O+",
+      "height": "165 cm",
+      "weight": "72 kg",
+      "primaryDoctor": ""
+    },
+    "conditions": [
+      { "id": "c1", "label": "Hypertension", "diagnosedDate": "2018-06-10" },
+      { "id": "c2", "label": "Type 2 Diabetes", "diagnosedDate": "2020-01-22" },
+      { "id": "c3", "label": "High Cholesterol", "diagnosedDate": "2021-09-05" }
+    ],
+    "allergies": [
+      { "id": "a1", "label": "Penicillin", "severity": "high" },
+      { "id": "a2", "label": "Sulfa Drugs", "severity": "medium" }
+    ],
+    "settings": {
+      "medicineReminders": true,
+      "voiceAlerts": true,
+      "language": "ne",
+      "simplifiedMode": false,
+      "locationSharing": true,
+      "familyNotifications": true,
+      "darkMode": false,
+      "fontSize": "large"
+    }
+  },
+  {
+    "uid": "elder-002",
+    "email": "saraswati.devi@example.com",
+    "displayName": "Saraswati Devi Thapa",
+    "phone": "+977 9823456789",
+    "dob": "1955-08-22",
+    "age": 70,
+    "gender": "female",
+    "district": "Lalitpur",
+    "role": "elderly",
+    "language": "ne",
+    "createdAt": "2025-12-10T10:30:00Z",
+    "medicalInfo": {
+      "bloodType": "A+",
+      "height": "152 cm",
+      "weight": "58 kg",
+      "primaryDoctor": ""
+    },
+    "conditions": [
+      { "id": "c4", "label": "Osteoarthritis", "diagnosedDate": "2019-03-12" },
+      { "id": "c5", "label": "Hypothyroidism", "diagnosedDate": "2017-07-20" }
+    ],
+    "allergies": [
+      { "id": "a3", "label": "Peanuts", "severity": "low" }
+    ],
+    "settings": {
+      "medicineReminders": true,
+      "voiceAlerts": false,
+      "language": "ne",
+      "simplifiedMode": true,
+      "locationSharing": true,
+      "familyNotifications": true,
+      "darkMode": false,
+      "fontSize": "extra-large"
+    }
+  },
+  {
+    "uid": "family-001",
+    "email": "sita.rai@example.com",
+    "displayName": "Sita Rai",
+    "phone": "+977 9841234567",
+    "dob": "1988-11-05",
+    "age": 37,
+    "gender": "female",
+    "district": "Kathmandu",
+    "role": "family",
+    "language": "en",
+    "createdAt": "2025-11-15T14:00:00Z"
+  },
+  {
+    "uid": "family-002",
+    "email": "ramesh.rai@example.com",
+    "displayName": "Ramesh Rai",
+    "phone": "+977 9851234567",
+    "dob": "1990-05-18",
+    "age": 35,
+    "gender": "male",
+    "district": "Bhaktapur",
+    "role": "family",
+    "language": "en",
+    "createdAt": "2025-12-01T09:00:00Z"
+  }
+]

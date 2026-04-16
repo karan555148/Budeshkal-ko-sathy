@@ -1,0 +1,6 @@
+Place your app icon (icon.png), splash screen (splash-icon.png), and adaptive icon (adaptive-icon.png) here.
+
+Recommended sizes:
+- icon.png: 1024x1024 px
+- splash-icon.png: 200x200 px (placed on background color)
+- adaptive-icon.png: 1024x1024 px (with transparent areas)

@@ -1,0 +1,49 @@
+{
+  "expo": {
+    "name": "Budeshkal ko Sathy",
+    "slug": "budeshkal-ko-sathy",
+    "version": "1.0.0",
+    "sdkVersion": "54.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "scheme": "budeshkal",
+    "userInterfaceStyle": "light",
+    "newArchEnabled": true,
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#F5F9F6"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.budeshkalkosathy.app",
+      "infoPlist": {
+        "NSLocationWhenInUseUsageDescription": "This app needs your location to send emergency SOS alerts to your family members.",
+        "NSLocationAlwaysUsageDescription": "This app needs your location to send emergency SOS alerts to your family members."
+      }
+    },
+    "android": {
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#F5F9F6"
+      },
+      "package": "com.budeshkalkosathy.app",
+      "permissions": [
+        "ACCESS_FINE_LOCATION",
+        "ACCESS_COARSE_LOCATION",
+        "SEND_SMS",
+        "CALL_PHONE",
+        "VIBRATE",
+        "RECEIVE_BOOT_COMPLETED",
+        "SCHEDULE_EXACT_ALARM"
+      ]
+    },
+    "plugins": [
+      "expo-router",
+      "expo-notifications",
+      "expo-location",
+      "expo-asset",
+      "@react-native-community/datetimepicker"
+    ]
+  }
+}

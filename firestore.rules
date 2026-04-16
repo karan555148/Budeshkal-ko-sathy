@@ -1,0 +1,85 @@
+rules_version = '2';
+/**
+ * Deploy with: firebase deploy --only firestore:rules
+ *
+ * Assumes `users/{uid}` documents include `role`: "elderly" | "family" (and optional fields).
+ * Adjust role field paths to match your real user documents.
+ */
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
+
+    /** Composite family link id pattern elderUid_familyUid */
+    function familyLinkIdFor(elder, family) {
+      return elder + '_' + family;
+    }
+
+    // ─── inviteCodes ─────────────────────────────────────────
+    match /inviteCodes/{inviteId} {
+      allow read: if signedIn();
+      allow create: if signedIn()
+        && request.resource.data.elderlyUserId == request.auth.uid
+        && request.resource.data.isUsed == false
+        && request.resource.data.status == 'pending';
+
+      allow update: if signedIn() && (
+        // Elder superseding their own pending invites
+        (resource.data.elderlyUserId == request.auth.uid
+          && request.resource.data.status == 'superseded')
+        ||
+        // Family redeeming: mark used (client should use a transaction in app)
+        (request.resource.data.isUsed == true
+          && request.resource.data.usedByFamilyUserId == request.auth.uid
+          && resource.data.isUsed == false)
+      );
+
+      allow delete: if false;
+    }
+
+    // ─── familyLinks ─────────────────────────────────────────
+    match /familyLinks/{linkId} {
+      allow read: if signedIn() && (
+        resource.data.elderUid == request.auth.uid ||
+        resource.data.familyUid == request.auth.uid
+      );
+
+      allow create: if signedIn()
+        && request.resource.data.familyUid == request.auth.uid
+        && linkId == familyLinkIdFor(
+          request.resource.data.elderUid,
+          request.resource.data.familyUid
+        );
+
+      allow update: if signedIn() && (
+        resource.data.elderUid == request.auth.uid ||
+        resource.data.familyUid == request.auth.uid
+      );
+
+      allow delete: if signedIn() && resource.data.elderUid == request.auth.uid;
+    }
+
+    function isLinkedFamilyReader(elderUid) {
+      return signedIn() &&
+        exists(/databases/$(database)/documents/familyLinks/$(elderUid + '_' + request.auth.uid)) &&
+        get(/databases/$(database)/documents/familyLinks/$(elderUid + '_' + request.auth.uid)).data.status == 'active';
+    }
+
+    // ─── users and subcollections ────────────────────────────
+    match /users/{userId}/{document=**} {
+      allow read: if isOwner(userId) || isLinkedFamilyReader(userId);
+      allow write: if isOwner(userId);
+    }
+
+    match /users/{userId} {
+      allow read: if isOwner(userId) || isLinkedFamilyReader(userId);
+      allow write: if isOwner(userId);
+    }
+  }
+}

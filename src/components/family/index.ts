@@ -1,0 +1,1 @@
+export { NoLinkedElderView } from './NoLinkedElderView';
