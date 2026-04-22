@@ -1,8 +1,9 @@
 import { create } from 'zustand';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { isConfigured } from '@/config/firebase';
+import { isSupabaseConfigured } from '@/services/supabase';
 import * as userService from '@/services/userService';
 import { fireAndQueue } from '@/services/syncEngine';
+import { setAppLanguage } from '@/i18n';
 import type { AppSettings, AppLanguage, AsyncSlice } from './types';
 
 // ─── State shape ───────────────────────────────────────────────
@@ -54,17 +55,29 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   hydrate: async (uid) => {
     set({ isLoading: true, error: null });
     try {
-      if (isConfigured && uid) {
-        const remote = await userService.getSettings(uid);
-        const merged = { ...DEFAULTS, ...remote };
+      if (isSupabaseConfigured && uid) {
+        const [remote, profileLang] = await Promise.all([
+          userService.getSettings(uid),
+          // profiles.language is the authoritative user preference
+          import('@/services/profileService').then((p) =>
+            p.getProfileById(uid).then((r) => r?.language ?? null).catch(() => null),
+          ),
+        ]);
+        const language = (profileLang === 'en' || profileLang === 'ne')
+          ? (profileLang as AppLanguage)
+          : remote.language;
+        const merged = { ...DEFAULTS, ...remote, language };
         await persistLocal(merged);
+        setAppLanguage(merged.language);
         set({ settings: merged, isLoading: false });
         return;
       }
 
       const json = await AsyncStorage.getItem(SETTINGS_KEY);
       if (json) {
-        set({ settings: { ...DEFAULTS, ...JSON.parse(json) }, isLoading: false });
+        const parsed = { ...DEFAULTS, ...JSON.parse(json) };
+        setAppLanguage(parsed.language);
+        set({ settings: parsed, isLoading: false });
       } else {
         set({ isLoading: false });
       }
@@ -93,7 +106,9 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     const next = { ...get().settings, language: lang };
     set({ settings: next });
     await persistLocal(next);
+    setAppLanguage(lang); // Swap i18n immediately for instant UI feedback.
     if (uid) {
+      // upsertSettings also updates profiles.language (single source of truth).
       await fireAndQueue('user', 'updateSettings', [uid, { language: lang }]);
     }
   },

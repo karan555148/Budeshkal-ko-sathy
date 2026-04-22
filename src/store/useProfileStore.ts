@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { isConfigured } from '@/config/firebase';
+import { isSupabaseConfigured } from '@/services/supabase';
 import * as userService from '@/services/userService';
 import { fireAndQueue } from '@/services/syncEngine';
 import type { MedicalInfo, Condition, Allergy, AsyncSlice } from './types';
@@ -24,6 +24,7 @@ const PROFILE_KEY = 'profile_data';
 
 const DEFAULT_MEDICAL: MedicalInfo = {
   bloodType: '',
+  sex: '',
   height: '',
   weight: '',
   primaryDoctor: '',
@@ -48,7 +49,7 @@ export const useProfileStore = create<ProfileState>((set, get) => ({
   hydrate: async (uid) => {
     set({ isLoading: true, error: null });
     try {
-      if (isConfigured && uid) {
+      if (isSupabaseConfigured && uid) {
         const [medicalInfo, conditions, allergies] = await Promise.all([
           userService.getMedicalInfo(uid),
           userService.getConditions(uid),
@@ -64,7 +65,7 @@ export const useProfileStore = create<ProfileState>((set, get) => ({
       if (json) {
         const data = JSON.parse(json);
         set({
-          medicalInfo: data.medicalInfo ?? DEFAULT_MEDICAL,
+          medicalInfo: { ...DEFAULT_MEDICAL, ...(data.medicalInfo ?? {}) },
           conditions: data.conditions ?? [],
           allergies: data.allergies ?? [],
           isLoading: false,
@@ -82,7 +83,7 @@ export const useProfileStore = create<ProfileState>((set, get) => ({
       if (json) {
         const data = JSON.parse(json);
         set({
-          medicalInfo: data.medicalInfo ?? DEFAULT_MEDICAL,
+          medicalInfo: { ...DEFAULT_MEDICAL, ...(data.medicalInfo ?? {}) },
           conditions: data.conditions ?? [],
           allergies: data.allergies ?? [],
           isLoading: false,

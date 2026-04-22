@@ -17,7 +17,7 @@ import * as vitalsService from './vitalsService';
 import * as appointmentService from './appointmentService';
 import * as emergencyService from './emergencyService';
 import * as familyService from './familyService';
-import { isConfigured } from '@/config/firebase';
+import { isSupabaseConfigured } from '@/services/supabase';
 
 // ─── Service registry ───────────────────────────────────────────
 // Every Firestore method that stores might call is listed here so
@@ -110,7 +110,7 @@ export function onSyncStatusChange(listener: StatusListener): () => void {
 let _draining = false;
 
 async function drainQueue(): Promise<void> {
-  if (_draining || !offlineQueue.hasPending() || !isConfigured) return;
+  if (_draining || !offlineQueue.hasPending() || !isSupabaseConfigured) return;
 
   _draining = true;
   setSyncStatus('syncing');
@@ -202,7 +202,7 @@ export async function fireAndQueue(
   method: string,
   args: unknown[],
 ): Promise<boolean> {
-  if (!isConfigured) return false;
+  if (!isSupabaseConfigured) return false;
 
   if (!networkMonitor.isOnline()) {
     await offlineQueue.enqueue(service, method, args);

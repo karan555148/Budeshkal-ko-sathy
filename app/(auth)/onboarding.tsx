@@ -3,7 +3,7 @@ import { View, Text, StyleSheet, ScrollView, Animated, Dimensions } from 'react-
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { AppButton, AppCard } from '@/components/ui';
+import { AppButton, AppCard, BrandedLogo } from '@/components/ui';
 import { colors, spacing, textStyles, radius, shadows } from '@/theme';
 import { useAuthStore } from '@/store/useAuthStore';
 
@@ -115,13 +115,11 @@ export default function OnboardingScreen() {
       >
         {/* ──────── GREEN HEADER ──────── */}
         <Animated.View style={[s.header, { paddingTop: insets.top + spacing['2xl'], opacity: headerFade }]}>
-          {/* Logo row */}
-          <View style={s.logoRow}>
-            <View style={s.logoCircle}>
-              <Ionicons name="leaf" size={22} color={colors.white} />
-            </View>
-            <Text style={s.logoText}>Budeshkal Ko Sathy</Text>
-          </View>
+          <BrandedLogo
+            variant="card"
+            maxWidth={Math.min(260, SCREEN_W - spacing['2xl'] * 2)}
+            style={s.logoBlock}
+          />
 
           {/* Icon composition */}
           <View style={s.heroIcons}>
@@ -258,24 +256,9 @@ const s = StyleSheet.create({
     borderTopLeftRadius: 40,
     borderTopRightRadius: 40,
   },
-  logoRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.sm,
+  logoBlock: {
+    alignSelf: 'center',
     marginBottom: spacing['3xl'],
-  },
-  logoCircle: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: 'rgba(255,255,255,0.18)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  logoText: {
-    ...textStyles.subtitle,
-    color: colors.white,
-    letterSpacing: 0.3,
   },
 
   /* ── Hero icon composition ── */

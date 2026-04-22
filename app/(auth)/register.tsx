@@ -9,6 +9,7 @@ import {
   Animated,
   KeyboardAvoidingView,
   Platform,
+  Dimensions,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -16,9 +17,11 @@ import { Ionicons } from '@expo/vector-icons';
 import { useForm, Controller } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { AppButton, AppInput, DatePickerField } from '@/components/ui';
+import { AppButton, AppInput, DatePickerField, BrandedLogo } from '@/components/ui';
 import { colors, spacing, textStyles, radius, shadows } from '@/theme';
 import { useAuthStore, type RegisterData } from '@/store/useAuthStore';
+import { isSupabaseConfigured } from '@/services/supabase';
+import { BackendFallback } from '@/components/ui/BackendFallback';
 
 // ─── Schema ────────────────────────────────────────────────────
 const ROLES = ['elderly', 'family'] as const;
@@ -37,12 +40,13 @@ const DISTRICTS = [
 
 const registerSchema = z
   .object({
-    role: z.enum(ROLES, { required_error: 'Please select a role' }),
+    role: z.enum(ROLES),
     fullName: z
       .string()
       .min(1, 'Full name is required')
       .min(2, 'Name must be at least 2 characters')
       .max(60, 'Name is too long'),
+    email: z.string().min(1, 'Email is required').email('Enter a valid email address'),
     phone: z
       .string()
       .min(1, 'Phone number is required')
@@ -59,9 +63,7 @@ const registerSchema = z
       .regex(/[A-Za-z]/, 'Must contain a letter')
       .regex(/\d/, 'Must contain a number'),
     confirmPassword: z.string().min(1, 'Please confirm your password'),
-    agreeTerms: z.literal(true, {
-      errorMap: () => ({ message: 'You must accept the terms' }),
-    }),
+    agreeTerms: z.boolean().refine((v) => v === true, { message: 'You must accept the terms' }),
   })
   .refine((d) => d.password === d.confirmPassword, {
     message: 'Passwords do not match',
@@ -101,6 +103,7 @@ function getPasswordStrength(pw: string): { label: string; color: string; width:
 }
 
 const HEADER_CURVE_H = 28;
+const SCREEN_W = Dimensions.get('window').width;
 
 // ─── Component ─────────────────────────────────────────────────
 export default function RegisterScreen() {
@@ -138,13 +141,14 @@ export default function RegisterScreen() {
     defaultValues: {
       role: 'elderly',
       fullName: '',
+      email: '',
       phone: '',
       dob: '',
       district: '',
       language: 'ne',
       password: '',
       confirmPassword: '',
-      agreeTerms: false as unknown as true,
+      agreeTerms: false,
     },
     mode: 'onBlur',
   });
@@ -162,6 +166,7 @@ export default function RegisterScreen() {
       try {
         const payload: RegisterData = {
           fullName: data.fullName,
+          email: data.email.trim().toLowerCase(),
           phone: data.phone.replace(/\s/g, ''),
           password: data.password,
           role: data.role,
@@ -179,17 +184,23 @@ export default function RegisterScreen() {
     [registerUser],
   );
 
+  if (!isSupabaseConfigured) {
+    return <BackendFallback />;
+  }
+
   return (
     <View style={s.root}>
       <KeyboardAvoidingView
         style={s.flex}
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        keyboardVerticalOffset={0}
       >
         <ScrollView
           style={s.flex}
           contentContainerStyle={[s.scrollContent, { paddingBottom: insets.bottom + spacing['5xl'] }]}
           showsVerticalScrollIndicator={false}
-          keyboardShouldPersistTaps="handled"
+          keyboardShouldPersistTaps="always"
+          automaticallyAdjustKeyboardInsets={Platform.OS === 'ios'}
           bounces={false}
         >
           {/* ──────── GREEN HEADER ──────── */}
@@ -209,9 +220,11 @@ export default function RegisterScreen() {
 
             {/* Icon + text */}
             <View style={s.headerContent}>
-              <View style={s.headerIconRing}>
-                <Ionicons name="person-add" size={28} color={colors.white} />
-              </View>
+              <BrandedLogo
+                variant="card"
+                maxWidth={Math.min(220, SCREEN_W - spacing['2xl'] * 2)}
+                style={s.headerLogo}
+              />
               <Text style={s.headerTitle}>Join the Family</Text>
               <Text style={s.headerSub}>
                 Create your account to start managing health, medicines, and emergency contacts.
@@ -296,6 +309,26 @@ export default function RegisterScreen() {
                   error={errors.fullName?.message}
                   autoComplete="name"
                   autoCapitalize="words"
+                />
+              )}
+            />
+
+            <Controller
+              control={control}
+              name="email"
+              render={({ field: { onChange, onBlur, value } }) => (
+                <AppInput
+                  label="EMAIL"
+                  icon="mail-outline"
+                  placeholder="you@example.com"
+                  value={value}
+                  onChangeText={onChange}
+                  onBlur={onBlur}
+                  keyboardType="email-address"
+                  autoCapitalize="none"
+                  autoComplete="email"
+                  textContentType="emailAddress"
+                  error={errors.email?.message}
                 />
               )}
             />
@@ -408,6 +441,9 @@ export default function RegisterScreen() {
                   isPassword
                   error={errors.password?.message}
                   autoComplete="new-password"
+                  textContentType="newPassword"
+                  autoCapitalize="none"
+                  autoCorrect={false}
                 />
               )}
             />
@@ -435,7 +471,11 @@ export default function RegisterScreen() {
                   onBlur={onBlur}
                   isPassword
                   error={errors.confirmPassword?.message}
-                  autoComplete="new-password"
+                  autoComplete="password"
+                  textContentType="password"
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  containerStyle={s.confirmPasswordField}
                 />
               )}
             />
@@ -443,7 +483,7 @@ export default function RegisterScreen() {
             {/* ── Terms ── */}
             <TouchableOpacity
               style={s.termsRow}
-              onPress={() => setValue('agreeTerms', !watchedTerms as unknown as true, { shouldValidate: true })}
+              onPress={() => setValue('agreeTerms', !watchedTerms, { shouldValidate: true })}
               activeOpacity={0.7}
             >
               <Ionicons
@@ -535,15 +575,7 @@ const s = StyleSheet.create({
   },
 
   headerContent: { alignItems: 'center', marginBottom: spacing.xl },
-  headerIconRing: {
-    width: 56,
-    height: 56,
-    borderRadius: 28,
-    backgroundColor: 'rgba(255,255,255,0.15)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: spacing.md,
-  },
+  headerLogo: { marginBottom: spacing.md },
   headerTitle: {
     ...textStyles.h2,
     color: colors.white,
@@ -759,13 +791,16 @@ const s = StyleSheet.create({
     color: colors.primary,
   },
 
-  /* Password strength */
+  /* Password strength — no negative margin (avoids overlapping the confirm field on iOS) */
   strengthWrap: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.md,
-    marginTop: -spacing.sm,
+    marginTop: spacing.xs,
     marginBottom: spacing.lg,
+  },
+  confirmPasswordField: {
+    zIndex: 1,
   },
   strengthTrack: {
     flex: 1,

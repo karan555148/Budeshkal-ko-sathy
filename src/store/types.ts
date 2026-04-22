@@ -13,7 +13,7 @@ export interface UserProfile {
   phone?: string;
   dob?: string;
   age?: number;
-  gender?: 'male' | 'female' | 'other';
+  gender?: 'male' | 'female' | 'other' | 'prefer_not_to_say';
   district?: string;
   photoURL?: string;
   role?: 'elderly' | 'family';
@@ -34,6 +34,8 @@ export interface UserDocument extends UserProfile {
 // ─── Medical Profile ───────────────────────────────────────────
 export interface MedicalInfo {
   bloodType: string;
+  /** Normalized: male | female | other | prefer_not_to_say */
+  sex: string;
   height: string;
   weight: string;
   primaryDoctor: string;
@@ -204,6 +206,8 @@ export interface EmergencyContact {
   phone: string;
   isPrimary?: boolean;
   online?: boolean;
+  /** Other party’s profile id when this contact came from a family/care link sync. */
+  linkedUserId?: string | null;
 }
 
 // ─── SOS / Emergency ───────────────────────────────────────────

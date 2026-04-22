@@ -1,110 +1,221 @@
 /**
- * familyService.ts — Family portal: linking elders to family members.
- *
- * Firestore schema:
- *   familyLinks/{linkId}           → FamilyLink
- *   users/{uid}                    → UserDocument (profile, medicalInfo, settings)
- *   users/{uid}/medicines/{id}     → Medicine
- *   users/{uid}/vitals/{id}        → VitalReading
- *   users/{uid}/appointments/{id}  → Appointment
- *   users/{uid}/doseLogs/{id}      → DoseLogEntry
- *
- * Access control:
- *   - Only the elder can create/revoke links.
- *   - "caretaker" role: full read access to all elder data.
- *   - "viewer" role: read-only access to summary vitals + appointments.
- *   - Write access to elder data remains with the elder only.
+ * Family linking + elder summary (Supabase).
  */
-import {
-  collection,
-  doc,
-  getDoc,
-  getDocs,
-  setDoc,
-  addDoc,
-  updateDoc,
-  deleteDoc,
-  query,
-  where,
-  orderBy,
-  limit,
-  serverTimestamp,
-  Timestamp,
-} from 'firebase/firestore';
-import { db, isConfigured } from '@/config/firebase';
-import * as userService from './userService';
-import * as vitalsService from './vitalsService';
-import * as medService from './medicineService';
-import * as apptService from './appointmentService';
-import { computeHealthScore } from '@/store/useVitalsStore';
-import type {
-  FamilyLink,
-  FamilyRole,
-  LinkStatus,
-  ElderSummary,
-  VitalSummary,
-} from '@/store/types';
+import { supabase, isSupabaseConfigured } from '@/services/supabase';
+import * as contactService from '@/services/contactService';
+import * as profileService from '@/services/profileService';
+import * as vitalsService from '@/services/vitalsService';
+import * as medService from '@/services/medicineService';
+import * as apptService from '@/services/appointmentService';
+import { computeHealthScore } from '@/utils/vitalsAnalytics';
+import type { FamilyLink, FamilyRole, LinkStatus, ElderSummary, VitalSummary } from '@/store/types';
+import type { FamilyLinkRow, ProfileRow } from '@/types/db';
 
-function assertDb(): asserts db is NonNullable<typeof db> {
-  if (!isConfigured || !db) throw new Error('Firestore is not configured.');
+function assertConfigured() {
+  if (!isSupabaseConfigured) throw new Error('Supabase is not configured.');
 }
 
-function tsToISO(val: unknown): string {
-  if (val instanceof Timestamp) return val.toDate().toISOString();
-  if (typeof val === 'string') return val;
-  return new Date().toISOString();
-}
-
-// ─── Composite key ─────────────────────────────────────────────
-// Active links use "{elderUid}_{familyUid}" as their document ID
-// so Firestore security rules can do deterministic get() lookups
-// without needing to query across the collection.
+const INVITE_PREFIX = 'ELD-';
+const CODE_BODY_LEN = 6;
+const INVITE_TTL_MS = 24 * 60 * 60 * 1000;
+const CHARSET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 export function compositeKey(elderUid: string, familyUid: string): string {
   return `${elderUid}_${familyUid}`;
 }
 
-// ─── Invite code ───────────────────────────────────────────────
-
-function generateInviteCode(): string {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  let code = '';
-  for (let i = 0; i < 6; i++) {
-    code += chars[Math.floor(Math.random() * chars.length)];
+function randomBody(): string {
+  let s = '';
+  for (let i = 0; i < CODE_BODY_LEN; i++) {
+    s += CHARSET[Math.floor(Math.random() * CHARSET.length)];
   }
-  return code;
+  return s;
 }
 
-// ─── Link CRUD ─────────────────────────────────────────────────
+export function normalizeInviteCodeInput(raw: string): string {
+  const t = raw.trim().toUpperCase().replace(/\s+/g, '');
+  if (!t) return '';
+  if (t.startsWith('ELD-')) {
+    const rest = t.slice(4).replace(/[^A-Z0-9]/g, '').slice(0, CODE_BODY_LEN);
+    return rest.length === CODE_BODY_LEN ? `${INVITE_PREFIX}${rest}` : t;
+  }
+  const alnum = t.replace(/[^A-Z0-9]/g, '');
+  if (alnum.length === CODE_BODY_LEN) return `${INVITE_PREFIX}${alnum}`;
+  return t;
+}
+
+async function fetchProfile(id: string): Promise<ProfileRow | null> {
+  return profileService.getProfileById(id);
+}
+
+async function rowToFamilyLink(row: FamilyLinkRow, elder?: ProfileRow | null, family?: ProfileRow | null): Promise<FamilyLink> {
+  const fam = family ?? (await fetchProfile(row.family_user_id));
+  const el = elder ?? (await fetchProfile(row.elderly_user_id));
+  return {
+    id: row.id,
+    elderUid: row.elderly_user_id,
+    familyUid: row.family_user_id,
+    familyName: fam?.full_name ?? '—',
+    familyPhone: fam?.phone ?? '',
+    relation: row.relationship,
+    role: 'viewer' as FamilyRole,
+    status: row.status as LinkStatus,
+    inviteCode: '',
+    notifications: true,
+    createdAt: row.linked_at,
+    linkedAt: row.linked_at,
+  };
+}
+
+export async function generateInviteCode(
+  elderlyUserId: string,
+  relationship: string,
+): Promise<{ id: string; code: string; expires_at: string }> {
+  assertConfigured();
+  await supabase
+    .from('invite_codes')
+    .update({ is_used: true })
+    .eq('elderly_user_id', elderlyUserId)
+    .eq('is_used', false);
+
+  let code = '';
+  for (let attempt = 0; attempt < 8; attempt++) {
+    code = `${INVITE_PREFIX}${randomBody()}`;
+    const { data: clash } = await supabase.from('invite_codes').select('id').eq('code', code).maybeSingle();
+    if (!clash) break;
+  }
+
+  const expiresAt = new Date(Date.now() + INVITE_TTL_MS).toISOString();
+  const { data, error } = await supabase
+    .from('invite_codes')
+    .insert({
+      code,
+      elderly_user_id: elderlyUserId,
+      relationship,
+      is_used: false,
+      expires_at: expiresAt,
+    })
+    .select()
+    .single();
+  if (error) throw error;
+  const row = data as { id: string; code: string; expires_at: string };
+  return { id: row.id, code: row.code, expires_at: row.expires_at };
+}
+
+export async function validateInviteCode(code: string): Promise<{
+  ok: boolean;
+  error?: string;
+  elderlyUserId?: string;
+  relationship?: string;
+}> {
+  assertConfigured();
+  const normalized = normalizeInviteCodeInput(code);
+  const { data, error } = await supabase
+    .from('invite_codes')
+    .select('*')
+    .eq('code', normalized)
+    .maybeSingle();
+  if (error || !data) return { ok: false, error: 'invalid' };
+  const row = data as { is_used: boolean; expires_at: string; elderly_user_id: string; relationship: string };
+  if (row.is_used) return { ok: false, error: 'used' };
+  if (new Date(row.expires_at).getTime() <= Date.now()) return { ok: false, error: 'expired' };
+  return { ok: true, elderlyUserId: row.elderly_user_id, relationship: row.relationship };
+}
+
+export async function linkWithInviteCode(
+  code: string,
+  familyUserId: string,
+): Promise<FamilyLink> {
+  assertConfigured();
+  void familyUserId;
+  const normalized = normalizeInviteCodeInput(code);
+  const { data, error } = await supabase.rpc('redeem_invite_code', { p_code: normalized });
+  if (error) throw new Error(error.message);
+  const result = data as { ok?: boolean; error?: string; elderly_user_id?: string; link_id?: string };
+  if (!result?.ok) {
+    const e = result?.error ?? 'invalid';
+    throw new Error(e === 'used' ? 'Code already used' : e === 'expired' ? 'Code expired' : e);
+  }
+  const { data: linkRow } = await supabase
+    .from('family_links')
+    .select('*')
+    .eq('id', result.link_id)
+    .single();
+  if (!linkRow) throw new Error('Link not found');
+  const row = linkRow as FamilyLinkRow;
+  await contactService.sharePhonesAfterLink(row.elderly_user_id, row.family_user_id);
+  try {
+    await contactService.syncLinkedContacts(row.elderly_user_id);
+    await contactService.syncLinkedContacts(row.family_user_id);
+  } catch (e) {
+    console.error('[familyService] sync linked contacts / emergency mirror failed (link still active):', e);
+  }
+  return rowToFamilyLink(row);
+}
+
+export async function getLinkedElderly(familyUserId: string): Promise<FamilyLink[]> {
+  assertConfigured();
+  const { data, error } = await supabase
+    .from('family_links')
+    .select('*')
+    .eq('family_user_id', familyUserId)
+    .eq('status', 'active');
+  if (error) throw error;
+  const rows = (data ?? []) as FamilyLinkRow[];
+  const out: FamilyLink[] = [];
+  for (const r of rows) {
+    out.push(await rowToFamilyLink(r));
+  }
+  return out;
+}
+
+/** Primary linked elder (first active row), or null if none. */
+export async function getLinkedElder(familyUserId: string): Promise<FamilyLink | null> {
+  const links = await getLinkedElderly(familyUserId);
+  return links[0] ?? null;
+}
+
+export async function getLinkedFamilyMembers(elderlyUserId: string): Promise<FamilyLink[]> {
+  assertConfigured();
+  const { data, error } = await supabase
+    .from('family_links')
+    .select('*')
+    .eq('elderly_user_id', elderlyUserId)
+    .eq('status', 'active');
+  if (error) throw error;
+  const rows = (data ?? []) as FamilyLinkRow[];
+  const out: FamilyLink[] = [];
+  for (const r of rows) {
+    out.push(await rowToFamilyLink(r));
+  }
+  return out;
+}
+
+export async function unlinkFamilyMember(linkId: string): Promise<void> {
+  assertConfigured();
+  const { error } = await supabase.from('family_links').delete().eq('id', linkId);
+  if (error) throw error;
+}
+
+/** @deprecated use getLinkedFamilyMembers */
+export async function getFamilyMembers(elderUid: string): Promise<FamilyLink[]> {
+  return getLinkedFamilyMembers(elderUid);
+}
+
+/** @deprecated use getLinkedElderly */
+export async function getElderConnections(familyUid: string): Promise<FamilyLink[]> {
+  return getLinkedElderly(familyUid);
+}
 
 export async function createInvite(
   elderUid: string,
   role: FamilyRole = 'viewer',
 ): Promise<{ linkId: string; inviteCode: string }> {
-  assertDb();
-  const inviteCode = generateInviteCode();
-  const ref = await addDoc(collection(db, 'familyLinks'), {
-    elderUid,
-    familyUid: '',
-    familyName: '',
-    familyPhone: '',
-    relation: '',
-    role,
-    status: 'pending' as LinkStatus,
-    inviteCode,
-    notifications: true,
-    createdAt: serverTimestamp(),
-  });
-  return { linkId: ref.id, inviteCode };
+  void role;
+  const inv = await generateInviteCode(elderUid, 'Caretaker');
+  return { linkId: inv.id, inviteCode: inv.code };
 }
 
-/**
- * Two-phase accept:
- *   1. Find the pending invite by code.
- *   2. Create a new doc with composite key "{elderUid}_{familyUid}"
- *      so security rules can do deterministic get() lookups.
- *   3. Delete the old pending (auto-ID) doc.
- */
 export async function acceptInvite(
   inviteCode: string,
   familyUid: string,
@@ -112,167 +223,56 @@ export async function acceptInvite(
   familyPhone: string,
   relation: string,
 ): Promise<FamilyLink | null> {
-  assertDb();
-  const snap = await getDocs(
-    query(
-      collection(db, 'familyLinks'),
-      where('inviteCode', '==', inviteCode),
-      where('status', '==', 'pending'),
-    ),
-  );
-  if (snap.empty) return null;
-
-  const pendingDoc = snap.docs[0];
-  const data = pendingDoc.data();
-  const compositeId = `${data.elderUid}_${familyUid}`;
-
-  const activePayload = {
-    elderUid: data.elderUid,
-    familyUid,
-    familyName,
-    familyPhone,
-    relation,
-    role: data.role,
-    status: 'active' as LinkStatus,
-    inviteCode: data.inviteCode,
-    notifications: data.notifications ?? true,
-    createdAt: data.createdAt ?? serverTimestamp(),
-    joinedAt: serverTimestamp(),
-  };
-
-  await setDoc(doc(db, 'familyLinks', compositeId), activePayload);
-  await deleteDoc(pendingDoc.ref);
-
-  return {
-    id: compositeId,
-    elderUid: data.elderUid,
-    familyUid,
-    familyName,
-    familyPhone,
-    relation,
-    role: data.role,
-    status: 'active',
-    inviteCode: data.inviteCode,
-    notifications: data.notifications ?? true,
-    createdAt: tsToISO(data.createdAt),
-    joinedAt: new Date().toISOString(),
-  };
+  void familyName;
+  void familyPhone;
+  void relation;
+  try {
+    return await linkWithInviteCode(inviteCode, familyUid);
+  } catch {
+    return null;
+  }
 }
 
 export async function getLink(linkId: string): Promise<FamilyLink | null> {
-  assertDb();
-  const snap = await getDoc(doc(db, 'familyLinks', linkId));
-  if (!snap.exists()) return null;
-  const d = snap.data();
-  return {
-    id: snap.id,
-    ...d,
-    createdAt: tsToISO(d.createdAt),
-    joinedAt: d.joinedAt ? tsToISO(d.joinedAt) : undefined,
-    revokedAt: d.revokedAt ? tsToISO(d.revokedAt) : undefined,
-  } as FamilyLink;
+  assertConfigured();
+  const { data, error } = await supabase.from('family_links').select('*').eq('id', linkId).maybeSingle();
+  if (error || !data) return null;
+  return rowToFamilyLink(data as FamilyLinkRow);
 }
 
-/**
- * Get all family members linked to this elder (active links only).
- * Pending invites now live in `inviteCodes` (see inviteService).
- * Called by the elder's account.
- */
-export async function getFamilyMembers(elderUid: string): Promise<FamilyLink[]> {
-  assertDb();
-  const snap = await getDocs(
-    query(
-      collection(db, 'familyLinks'),
-      where('elderUid', '==', elderUid),
-      where('status', '==', 'active'),
-    ),
-  );
-  return snap.docs.map((d) => {
-    const data = d.data();
-    return {
-      id: d.id,
-      ...data,
-      createdAt: tsToISO(data.createdAt),
-      joinedAt: data.joinedAt ? tsToISO(data.joinedAt) : undefined,
-      linkedAt: data.linkedAt ? tsToISO(data.linkedAt) : undefined,
-    } as FamilyLink;
-  });
+export async function updateMemberRole(linkId: string, role: FamilyRole): Promise<void> {
+  void linkId;
+  void role;
 }
 
-/**
- * Get all elders this family member is connected to.
- * Called by the family member's account.
- */
-export async function getElderConnections(familyUid: string): Promise<FamilyLink[]> {
-  assertDb();
-  const snap = await getDocs(
-    query(
-      collection(db, 'familyLinks'),
-      where('familyUid', '==', familyUid),
-      where('status', '==', 'active'),
-    ),
-  );
-  return snap.docs.map((d) => {
-    const data = d.data();
-    return {
-      id: d.id,
-      ...data,
-      createdAt: tsToISO(data.createdAt),
-      joinedAt: data.joinedAt ? tsToISO(data.joinedAt) : undefined,
-    } as FamilyLink;
-  });
-}
-
-export async function updateMemberRole(
-  linkId: string,
-  role: FamilyRole,
-): Promise<void> {
-  assertDb();
-  await updateDoc(doc(db, 'familyLinks', linkId), { role });
-}
-
-export async function toggleNotifications(
-  linkId: string,
-  enabled: boolean,
-): Promise<void> {
-  assertDb();
-  await updateDoc(doc(db, 'familyLinks', linkId), { notifications: enabled });
+export async function toggleNotifications(linkId: string, enabled: boolean): Promise<void> {
+  void linkId;
+  void enabled;
 }
 
 export async function revokeLink(linkId: string): Promise<void> {
-  assertDb();
-  await updateDoc(doc(db, 'familyLinks', linkId), {
-    status: 'revoked' as LinkStatus,
-    revokedAt: serverTimestamp(),
-  });
+  assertConfigured();
+  await supabase.from('family_links').update({ status: 'revoked' }).eq('id', linkId);
 }
 
 export async function deleteLink(linkId: string): Promise<void> {
-  assertDb();
-  await deleteDoc(doc(db, 'familyLinks', linkId));
+  return unlinkFamilyMember(linkId);
 }
-
-// ─── Role-based access check ───────────────────────────────────
 
 export async function validateAccess(
   familyUid: string,
   elderUid: string,
 ): Promise<{ allowed: boolean; role: FamilyRole | null }> {
-  assertDb();
-  const snap = await getDocs(
-    query(
-      collection(db, 'familyLinks'),
-      where('familyUid', '==', familyUid),
-      where('elderUid', '==', elderUid),
-      where('status', '==', 'active'),
-    ),
-  );
-  if (snap.empty) return { allowed: false, role: null };
-  const link = snap.docs[0].data();
-  return { allowed: true, role: link.role as FamilyRole };
+  assertConfigured();
+  const { data } = await supabase
+    .from('family_links')
+    .select('id')
+    .eq('family_user_id', familyUid)
+    .eq('elderly_user_id', elderUid)
+    .eq('status', 'active')
+    .maybeSingle();
+  return data ? { allowed: true, role: 'viewer' } : { allowed: false, role: null };
 }
-
-// ─── Elder summary aggregation ─────────────────────────────────
 
 function formatRelativeTime(iso: string): string {
   const diff = Date.now() - new Date(iso).getTime();
@@ -284,33 +284,28 @@ function formatRelativeTime(iso: string): string {
   return `${Math.floor(hrs / 24)} days ago`;
 }
 
-/**
- * Aggregates a read-only snapshot of an elder's health data.
- * The family member's role determines the depth of data returned:
- *   - "caretaker": full data (vitals, medicines, appointments, activity)
- *   - "viewer": summary only (vitals, upcoming appointments)
- */
 export async function getElderSummary(
   elderUid: string,
   role: FamilyRole,
 ): Promise<ElderSummary> {
-  assertDb();
-
+  assertConfigured();
   const [profile, readings, medicines, upcoming] = await Promise.all([
-    userService.getUserProfile(elderUid),
+    profileService.getProfileById(elderUid),
     vitalsService.getReadings(elderUid, { count: 30 }),
     medService.getMedicines(elderUid),
     apptService.getUpcoming(elderUid),
   ]);
 
   const healthScore = computeHealthScore(readings);
-
   const { deriveSummariesFromReadings } = buildVitalSummaries(readings);
 
   const takenCount = medicines.filter((m) => m.status === 'taken').length;
   const missedMeds = medicines.filter((m) => m.status === 'missed');
 
-  const missedDoses = role === 'caretaker'
+  /** Linked family members (viewer or caretaker) get full read-only summary; writes stay RLS-gated. */
+  const fullRead = role === 'caretaker' || role === 'viewer';
+
+  const missedDoses = fullRead
     ? missedMeds.map((m) => ({
         id: m.id,
         medicineName: m.name,
@@ -322,7 +317,7 @@ export async function getElderSummary(
 
   const recentActivity: ElderSummary['recentActivity'] = [];
 
-  if (role === 'caretaker') {
+  if (fullRead) {
     for (const r of readings.slice(0, 5)) {
       recentActivity.push({
         id: `v-${r.id}`,
@@ -359,13 +354,13 @@ export async function getElderSummary(
   return {
     profile: {
       uid: elderUid,
-      displayName: profile?.displayName ?? 'Elder',
-      age: profile?.age,
-      district: profile?.district,
-      photoURL: profile?.photoURL,
+      displayName: profile?.full_name ?? 'Elder',
+      age: profile ? profileService.profileRowToUserProfile(profile).age : undefined,
+      district: profile?.district ?? undefined,
+      photoURL: profile?.photo_url ?? undefined,
     },
     healthScore,
-    recentVitals: role === 'caretaker' ? readings.slice(0, 20) : readings.slice(0, 5),
+    recentVitals: fullRead ? readings.slice(0, 20) : readings.slice(0, 5),
     vitalSummaries: deriveSummariesFromReadings,
     missedDoses,
     medicineProgress: {
@@ -373,26 +368,33 @@ export async function getElderSummary(
       taken: takenCount,
       rate: medicines.length > 0 ? Math.round((takenCount / medicines.length) * 100) : 0,
     },
-    upcomingAppointments: upcoming.slice(0, role === 'caretaker' ? 10 : 3),
+    upcomingAppointments: upcoming.slice(0, fullRead ? 10 : 3),
     recentActivity: recentActivity.slice(0, 10),
     fetchedAt: new Date().toISOString(),
   };
 }
 
-// ─── Internal helper: build VitalSummary[] from readings ───────
-
 function buildVitalSummaries(readings: import('@/store/types').VitalReading[]) {
   const TYPES: import('@/store/types').VitalType[] = [
-    'heartRate', 'oxygenLevel', 'temperature', 'bloodPressure', 'bloodSugar',
+    'heartRate',
+    'oxygenLevel',
+    'temperature',
+    'bloodPressure',
+    'bloodSugar',
   ];
   const LABELS: Record<string, string> = {
-    heartRate: 'Heart Rate', oxygenLevel: 'Oxygen Level',
-    temperature: 'Temperature', bloodPressure: 'Blood Pressure',
+    heartRate: 'Heart Rate',
+    oxygenLevel: 'Oxygen Level',
+    temperature: 'Temperature',
+    bloodPressure: 'Blood Pressure',
     bloodSugar: 'Blood Sugar',
   };
   const UNITS: Record<string, string> = {
-    heartRate: 'bpm', oxygenLevel: '%', temperature: '°F',
-    bloodPressure: 'mmHg', bloodSugar: 'mg/dL',
+    heartRate: 'bpm',
+    oxygenLevel: '%',
+    temperature: '°F',
+    bloodPressure: 'mmHg',
+    bloodSugar: 'mg/dL',
   };
 
   const deriveSummariesFromReadings: VitalSummary[] = TYPES.map((type) => {
@@ -406,8 +408,10 @@ function buildVitalSummaries(readings: import('@/store/types').VitalReading[]) {
     let trend: 'up' | 'down' | 'stable' = 'stable';
     if (values.length >= 2) {
       const diff = values[0] - values[values.length - 1];
-      const pct = values[values.length - 1] !== 0
-        ? Math.abs(diff / values[values.length - 1]) * 100 : 0;
+      const pct =
+        values[values.length - 1] !== 0
+          ? Math.abs(diff / values[values.length - 1]) * 100
+          : 0;
       if (diff > 0 && pct >= 3) trend = 'up';
       else if (diff < 0 && pct >= 3) trend = 'down';
     }

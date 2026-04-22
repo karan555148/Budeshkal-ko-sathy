@@ -107,6 +107,9 @@ interface AppointmentFormProps {
   onCancel: () => void;
   loading?: boolean;
   submitLabel?: string;
+  /** Edit mode: destructive delete — parent shows confirmation and calls store delete. */
+  onDeletePress?: () => void;
+  deleteLoading?: boolean;
 }
 
 export function AppointmentForm({
@@ -115,6 +118,8 @@ export function AppointmentForm({
   onCancel,
   loading = false,
   submitLabel = 'Save Appointment',
+  onDeletePress,
+  deleteLoading = false,
 }: AppointmentFormProps) {
   const [status] = useState<ApptStatus>(initial?.status ?? 'pending');
 
@@ -431,11 +436,33 @@ export function AppointmentForm({
           title={submitLabel}
           onPress={handleSubmit(submit)}
           loading={loading}
+          disabled={deleteLoading}
           icon="checkmark-circle"
           size="lg"
           style={st.submitBtn}
         />
-        <AppButton title="Cancel" onPress={onCancel} variant="ghost" size="md" />
+        {onDeletePress != null && (
+          <AppButton
+            title="Delete Appointment"
+            onPress={onDeletePress}
+            variant="outline"
+            color={colors.error}
+            size="lg"
+            icon="trash-outline"
+            loading={deleteLoading}
+            disabled={loading || deleteLoading}
+            style={st.deleteBtn}
+            accessibilityLabel="Delete Appointment"
+            accessibilityHint="Permanently removes this appointment"
+          />
+        )}
+        <AppButton
+          title="Cancel"
+          onPress={onCancel}
+          variant="ghost"
+          size="md"
+          disabled={loading || deleteLoading}
+        />
       </ScrollView>
     </KeyboardAvoidingView>
   );
@@ -533,4 +560,5 @@ const st = StyleSheet.create({
   errorText: { ...textStyles.caption, color: colors.error },
 
   submitBtn: { marginTop: spacing['2xl'] },
+  deleteBtn: { marginTop: spacing.md },
 });

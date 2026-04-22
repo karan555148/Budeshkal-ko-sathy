@@ -1,17 +1,30 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useCallback, useState } from 'react';
+import { useFocusEffect } from '@react-navigation/native';
 import {
   View,
   Text,
   StyleSheet,
   ScrollView,
   Animated,
+  RefreshControl,
+  Linking,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { AppCard, EmptyState, LoadingState } from '@/components/ui';
 import { colors, spacing, textStyles, radius, shadows, layout } from '@/theme';
-import { useFamilyStore } from '@/store';
+import { useFamilyStore, useAlertsStore, useAuthStore, useFamilySharedDataStore, useNotificationStore } from '@/store';
 import type { ElderSummary } from '@/store/types';
+
+function formatRelativeTime(iso: string): string {
+  const diff = Date.now() - new Date(iso).getTime();
+  const mins = Math.floor(diff / 60_000);
+  if (mins < 1) return 'Just now';
+  if (mins < 60) return `${mins} min ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs} hr ago`;
+  return `${Math.floor(hrs / 24)} days ago`;
+}
 
 type AlertItem = {
   id: string;
@@ -31,14 +44,73 @@ const SEVERITY_CFG = {
 export default function FamilyAlertsScreen() {
   const insets = useSafeAreaInsets();
 
+  const user = useAuthStore((s) => s.user);
   const connections = useFamilyStore((s) => s.connections);
   const elderSummaries = useFamilyStore((s) => s.elderSummaries);
-  const isLoading = useFamilyStore((s) => s.isLoading);
+  const familyLoading = useFamilyStore((s) => s.isLoading);
+
+  const sosAlerts = useAlertsStore((s) => s.alerts);
+  const alertsLoading = useAlertsStore((s) => s.isLoading);
+  const fetchAlerts = useAlertsStore((s) => s.fetchAlerts);
+  const fetchSharedData = useFamilySharedDataStore((s) => s.fetchSharedData);
+  const clearFamilyUnread = useNotificationStore((s) => s.clearFamilyUnread);
 
   const elderUid = connections[0]?.elderUid;
   const summary: ElderSummary | null = elderUid ? elderSummaries[elderUid] ?? null : null;
+  const isLoading = familyLoading || alertsLoading;
 
-  const alerts = useMemo<AlertItem[]>(() => {
+  const [refreshing, setRefreshing] = useState(false);
+  const onRefresh = useCallback(async () => {
+    if (!user?.uid) return;
+    setRefreshing(true);
+    try {
+      await Promise.all([fetchAlerts(user.uid), fetchSharedData(user.uid)]);
+    } finally {
+      setRefreshing(false);
+    }
+  }, [user?.uid, fetchAlerts, fetchSharedData]);
+
+  // Map elder uid → displayName for nicer SOS card titles.
+  const elderNames = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const c of connections) {
+      const s = elderSummaries[c.elderUid];
+      map[c.elderUid] = s?.profile.displayName ?? 'Elder';
+    }
+    return map;
+  }, [connections, elderSummaries]);
+
+  const emergencyItems = useMemo<AlertItem[]>(
+    () =>
+      sosAlerts.map((a) => {
+        const who = elderNames[a.elderUid] ?? 'Elder';
+        if (a.alertType === 'missed_medicine') {
+          return {
+            id: a.id,
+            type: 'missed_dose',
+            title: `Missed dose · ${who}`,
+            subtitle: a.message?.trim() ? a.message : 'A scheduled dose was missed',
+            time: formatRelativeTime(a.createdAt),
+            severity: 'urgent' as const,
+          };
+        }
+        const locPart =
+          a.latitude != null && a.longitude != null
+            ? `${a.latitude.toFixed(4)}, ${a.longitude.toFixed(4)}`
+            : 'Location unavailable';
+        return {
+          id: `sos-${a.id}`,
+          type: 'sos',
+          title: `SOS from ${who}`,
+          subtitle: a.message?.trim() ? a.message : locPart,
+          time: formatRelativeTime(a.createdAt),
+          severity: 'urgent',
+        };
+      }),
+    [sosAlerts, elderNames],
+  );
+
+  const otherAlerts = useMemo<AlertItem[]>(() => {
     if (!summary) return [];
     const items: AlertItem[] = [];
 
@@ -51,19 +123,6 @@ export default function FamilyAlertsScreen() {
         time: dose.missedSince,
         severity: 'urgent',
       });
-    }
-
-    for (const activity of summary.recentActivity) {
-      if (activity.type === 'sos') {
-        items.push({
-          id: activity.id,
-          type: 'sos',
-          title: activity.title,
-          subtitle: activity.subtitle,
-          time: activity.time,
-          severity: 'urgent',
-        });
-      }
     }
 
     for (const appt of summary.upcomingAppointments.slice(0, 3)) {
@@ -85,12 +144,31 @@ export default function FamilyAlertsScreen() {
     return items;
   }, [summary]);
 
+  const alerts = useMemo(() => [...emergencyItems, ...otherAlerts], [emergencyItems, otherAlerts]);
+
+  const openOnMap = useCallback((alertId: string) => {
+    const raw = alertId.replace(/^sos-/, '');
+    const a = sosAlerts.find((x) => x.id === raw);
+    if (!a || a.latitude == null || a.longitude == null) return;
+    const url = `https://www.google.com/maps/search/?api=1&query=${a.latitude},${a.longitude}`;
+    Linking.openURL(url).catch(() => {});
+  }, [sosAlerts]);
+
   const urgentCount = alerts.filter((a) => a.severity === 'urgent').length;
 
   const fadeIn = useRef(new Animated.Value(0)).current;
   useEffect(() => {
     Animated.timing(fadeIn, { toValue: 1, duration: 400, useNativeDriver: true }).start();
   }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      clearFamilyUnread();
+      if (user?.uid) {
+        void fetchSharedData(user.uid);
+      }
+    }, [user?.uid, fetchSharedData, clearFamilyUnread]),
+  );
 
   if (isLoading && !summary) {
     return (
@@ -110,6 +188,9 @@ export default function FamilyAlertsScreen() {
             { paddingTop: insets.top + spacing.lg, paddingBottom: insets.bottom + layout.screenPaddingBottom },
           ]}
           showsVerticalScrollIndicator={false}
+          refreshControl={
+            <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.primary} />
+          }
         >
           <View style={st.header}>
             <View>
@@ -153,8 +234,47 @@ export default function FamilyAlertsScreen() {
             </View>
           )}
 
-          {alerts.length > 0 ? (
-            alerts.map((alert) => {
+          {/* Dedicated Emergency Alerts block (always visible when any exist) */}
+          {emergencyItems.length > 0 && (
+            <View style={st.emergencyBlock}>
+              <Text style={st.blockTitle}>Emergency Alerts</Text>
+              {emergencyItems.map((alert) => {
+                const cfg = SEVERITY_CFG[alert.severity];
+                const raw = alert.id.replace(/^sos-/, '');
+                const a = sosAlerts.find((x) => x.id === raw);
+                const hasCoords = a && a.latitude != null && a.longitude != null;
+                return (
+                  <AppCard
+                    key={alert.id}
+                    shadow="sm"
+                    style={st.alertCard}
+                    onPress={hasCoords ? () => openOnMap(alert.id) : undefined}
+                  >
+                    <View style={st.alertRow}>
+                      <View style={[st.alertIcon, { backgroundColor: cfg.bg }]}>
+                        <Ionicons name={cfg.icon} size={20} color={cfg.color} />
+                      </View>
+                      <View style={st.alertInfo}>
+                        <Text style={st.alertTitle}>{alert.title}</Text>
+                        <Text style={st.alertSub}>{alert.subtitle}</Text>
+                        {hasCoords && (
+                          <Text style={st.mapHint}>Tap to open on map</Text>
+                        )}
+                      </View>
+                      <View style={st.alertTimeWrap}>
+                        <Text style={[st.alertTime, { color: cfg.color }]}>{alert.time}</Text>
+                        <View style={[st.severityDot, { backgroundColor: cfg.color }]} />
+                      </View>
+                    </View>
+                  </AppCard>
+                );
+              })}
+            </View>
+          )}
+
+          {/* Remaining alerts (missed doses, upcoming appointments) */}
+          {otherAlerts.length > 0 &&
+            otherAlerts.map((alert) => {
               const cfg = SEVERITY_CFG[alert.severity];
               return (
                 <AppCard key={alert.id} shadow="sm" style={st.alertCard}>
@@ -173,13 +293,22 @@ export default function FamilyAlertsScreen() {
                   </View>
                 </AppCard>
               );
-            })
-          ) : (
-            <EmptyState
-              variant="default"
-              title="No alerts"
-              message="When there are missed doses, emergencies, or upcoming appointments, alerts will appear here."
-            />
+            })}
+
+          {alerts.length === 0 && !isLoading && (
+            connections.length === 0 ? (
+              <EmptyState
+                variant="default"
+                title="No linked elder"
+                message="Link an elderly account from the dashboard to start receiving their SOS alerts and health updates here."
+              />
+            ) : (
+              <EmptyState
+                variant="default"
+                title="No alerts yet"
+                message="When there are SOS emergencies, missed doses, or upcoming appointments, they will appear here."
+              />
+            )
           )}
         </ScrollView>
       </Animated.View>
@@ -240,4 +369,13 @@ const st = StyleSheet.create({
   alertTimeWrap: { alignItems: 'flex-end', gap: spacing.xs },
   alertTime: { ...textStyles.tiny, fontWeight: '700' },
   severityDot: { width: 8, height: 8, borderRadius: 4 },
+
+  emergencyBlock: { marginBottom: spacing.md },
+  blockTitle: {
+    ...textStyles.label,
+    color: colors.error,
+    letterSpacing: 1.2,
+    marginBottom: spacing.sm,
+  },
+  mapHint: { ...textStyles.tiny, color: colors.info, marginTop: 2, fontWeight: '600' },
 });

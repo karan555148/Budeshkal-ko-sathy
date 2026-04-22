@@ -1,16 +1,20 @@
-import { View, Text, StyleSheet } from 'react-native';
+import { View, Text, StyleSheet, ScrollView } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { AppButton } from '@/components/ui';
 import { colors, spacing, textStyles, radius, shadows, layout } from '@/theme';
 import { useFamilyLogout } from '@/hooks/useFamilyLogout';
-
 export function NoLinkedElderView() {
   const router = useRouter();
   const { logout, isLoggingOut } = useFamilyLogout();
 
   return (
-    <View style={st.root}>
+    <ScrollView
+      style={st.root}
+      contentContainerStyle={st.scroll}
+      keyboardShouldPersistTaps="handled"
+      showsVerticalScrollIndicator={false}
+    >
       <View style={st.card}>
         <View style={st.iconRing}>
           <Ionicons name="people-outline" size={48} color={colors.primary} />
@@ -44,13 +48,16 @@ export function NoLinkedElderView() {
           accessibilityHint="Signs out and returns to the login screen"
         />
       </View>
-    </View>
+    </ScrollView>
   );
 }
 
 const st = StyleSheet.create({
   root: {
     flex: 1,
+  },
+  scroll: {
+    flexGrow: 1,
     justifyContent: 'center',
     paddingHorizontal: layout.screenPaddingH,
     paddingVertical: spacing['2xl'],

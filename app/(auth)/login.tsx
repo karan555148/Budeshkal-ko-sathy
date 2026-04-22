@@ -9,6 +9,7 @@ import {
   Animated,
   KeyboardAvoidingView,
   Platform,
+  Dimensions,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -16,26 +17,46 @@ import { Ionicons } from '@expo/vector-icons';
 import { useForm, Controller } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { AppButton, AppInput } from '@/components/ui';
+import { AppButton, AppInput, BrandedLogo } from '@/components/ui';
 import { colors, spacing, textStyles, radius, shadows } from '@/theme';
 import { useAuthStore } from '@/store/useAuthStore';
+import { isSupabaseConfigured } from '@/services/supabase';
+import { BackendFallback } from '@/components/ui/BackendFallback';
 
 // ─── Zod Schema ────────────────────────────────────────────────
-const loginSchema = z.object({
-  phone: z
-    .string()
-    .min(1, 'Phone number is required')
-    .regex(/^(\+977\s?)?9[78]\d{8}$/, 'Enter a valid Nepali mobile number'),
-  password: z
-    .string()
-    .min(1, 'Password is required')
-    .min(6, 'Password must be at least 6 characters'),
-});
+const loginSchema = z
+  .object({
+    identifier: z.string().min(1, 'Email or phone is required'),
+    password: z
+      .string()
+      .min(1, 'Password is required')
+      .min(6, 'Password must be at least 6 characters'),
+  })
+  .superRefine((data, ctx) => {
+    const s = data.identifier.trim();
+    if (!s) return;
+    if (s.includes('@')) {
+      const r = z.string().email().safeParse(s);
+      if (!r.success) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Enter a valid email address', path: ['identifier'] });
+      }
+      return;
+    }
+    const digits = s.replace(/\s/g, '');
+    if (!/^(\+977)?9[78]\d{8}$/.test(digits)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Enter a valid Nepali mobile number or email',
+        path: ['identifier'],
+      });
+    }
+  });
 
 type LoginForm = z.infer<typeof loginSchema>;
 
 // ─── Constants ─────────────────────────────────────────────────
 const HEADER_CURVE_H = 28;
+const SCREEN_W = Dimensions.get('window').width;
 
 // ─── Component ─────────────────────────────────────────────────
 export default function LoginScreen() {
@@ -70,18 +91,18 @@ export default function LoginScreen() {
     formState: { errors },
   } = useForm<LoginForm>({
     resolver: zodResolver(loginSchema),
-    defaultValues: { phone: '', password: '' },
+    defaultValues: { identifier: '', password: '' },
     mode: 'onBlur',
   });
 
-  const watchedPhone = watch('phone');
+  const watchedIdentifier = watch('identifier');
 
   const onSubmit = useCallback(
     async (data: LoginForm) => {
       setSubmitting(true);
       try {
-        const cleanPhone = data.phone.replace(/\s/g, '');
-        await login(cleanPhone, data.password);
+        const id = data.identifier.trim();
+        await login(id.includes('@') ? id : id.replace(/\s/g, ''), data.password);
       } catch {
         // error is already in the store — show via authError banner
       } finally {
@@ -92,21 +113,21 @@ export default function LoginScreen() {
   );
 
   const handleForgotPassword = useCallback(() => {
-    const phone = watchedPhone?.replace(/\s/g, '');
-    if (!phone || !/^(\+977)?9[78]\d{8}$/.test(phone)) {
-      Alert.alert('Enter Phone First', 'Please enter your registered phone number above, then tap Forgot Password.');
+    const raw = watchedIdentifier?.trim() ?? '';
+    if (!raw) {
+      Alert.alert('Enter Email or Phone', 'Please enter your registered email or phone above, then tap Forgot Password.');
       return;
     }
     Alert.alert(
       'Reset Password',
-      `We'll send a password reset link for the account linked to ${phone}.`,
+      'We will send a password reset link to the email on your account.',
       [
         { text: 'Cancel', style: 'cancel' },
         {
           text: 'Send Reset',
           onPress: async () => {
             try {
-              await resetPassword(phone);
+              await resetPassword(raw.includes('@') ? raw : raw.replace(/\s/g, ''));
               Alert.alert('Email Sent', 'Check your inbox for the password reset link.');
             } catch {
               Alert.alert('Error', authError ?? 'Could not send reset email. Please try again.');
@@ -115,19 +136,25 @@ export default function LoginScreen() {
         },
       ],
     );
-  }, [watchedPhone, resetPassword, authError]);
+  }, [watchedIdentifier, resetPassword, authError]);
+
+  if (!isSupabaseConfigured) {
+    return <BackendFallback />;
+  }
 
   return (
     <View style={s.root}>
       <KeyboardAvoidingView
         style={s.flex}
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        keyboardVerticalOffset={0}
       >
         <ScrollView
           style={s.flex}
-          contentContainerStyle={[s.scrollContent, { paddingBottom: insets.bottom + spacing['4xl'] }]}
+          contentContainerStyle={[s.scrollContent, { paddingBottom: insets.bottom + spacing['5xl'] }]}
           showsVerticalScrollIndicator={false}
-          keyboardShouldPersistTaps="handled"
+          keyboardShouldPersistTaps="always"
+          automaticallyAdjustKeyboardInsets={Platform.OS === 'ios'}
           bounces={false}
         >
           {/* ──────── GREEN HEADER ──────── */}
@@ -141,12 +168,8 @@ export default function LoginScreen() {
               <Ionicons name="arrow-back" size={24} color={colors.white} />
             </TouchableOpacity>
 
-            {/* Logo */}
-            <View style={s.logoCircle}>
-              <Ionicons name="leaf" size={28} color={colors.white} />
-            </View>
-            <Text style={s.logoText}>Budeshkal Ko Sathy</Text>
-            <Text style={s.logoTagline}>Elder Care & Family Health</Text>
+            {/* Brand logo (includes name + tagline in artwork) */}
+            <BrandedLogo variant="card" maxWidth={Math.min(280, SCREEN_W - spacing['2xl'] * 2)} style={s.logoBlock} />
 
             {/* Decorative dots */}
             <View style={[s.dot, s.dotTL]} />
@@ -175,21 +198,22 @@ export default function LoginScreen() {
               </View>
             )}
 
-            {/* Phone input */}
+            {/* Email or phone */}
             <Controller
               control={control}
-              name="phone"
+              name="identifier"
               render={({ field: { onChange, onBlur, value } }) => (
                 <AppInput
-                  label="PHONE NUMBER"
-                  icon="call-outline"
-                  placeholder="98XXXXXXXX"
+                  label="EMAIL OR PHONE"
+                  icon="person-outline"
+                  placeholder="you@example.com or 98XXXXXXXX"
                   value={value}
                   onChangeText={onChange}
                   onBlur={onBlur}
-                  keyboardType="phone-pad"
-                  error={errors.phone?.message}
-                  autoComplete="tel"
+                  keyboardType="default"
+                  autoCapitalize="none"
+                  error={errors.identifier?.message}
+                  autoComplete="username"
                 />
               )}
             />
@@ -333,24 +357,8 @@ const s = StyleSheet.create({
     borderTopLeftRadius: 40,
     borderTopRightRadius: 40,
   },
-  logoCircle: {
-    width: 56,
-    height: 56,
-    borderRadius: 28,
-    backgroundColor: 'rgba(255,255,255,0.15)',
-    alignItems: 'center',
-    justifyContent: 'center',
+  logoBlock: {
     marginBottom: spacing.md,
-  },
-  logoText: {
-    ...textStyles.h2,
-    color: colors.white,
-    letterSpacing: 0.3,
-  },
-  logoTagline: {
-    ...textStyles.caption,
-    color: 'rgba(255,255,255,0.6)',
-    marginTop: spacing.xs,
   },
 
   /* Decorative dots */

@@ -1,16 +1,18 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useCallback, useState } from 'react';
+import { useFocusEffect } from '@react-navigation/native';
 import {
   View,
   Text,
   StyleSheet,
   ScrollView,
   Animated,
+  RefreshControl,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { AppCard, EmptyState, LoadingState } from '@/components/ui';
 import { colors, spacing, textStyles, radius, shadows, layout } from '@/theme';
-import { useFamilyStore, useAuthStore } from '@/store';
+import { useFamilyStore, useAuthStore, useFamilySharedDataStore } from '@/store';
 import type { ElderSummary, MedStatus } from '@/store/types';
 
 const STATUS_CFG: Record<MedStatus, { label: string; color: string; bg: string; icon: keyof typeof Ionicons.glyphMap }> = {
@@ -23,12 +25,19 @@ const STATUS_CFG: Record<MedStatus, { label: string; color: string; bg: string; 
 export default function FamilyMedicinesScreen() {
   const insets = useSafeAreaInsets();
 
+  const user = useAuthStore((s) => s.user);
   const connections = useFamilyStore((s) => s.connections);
   const elderSummaries = useFamilyStore((s) => s.elderSummaries);
   const isLoading = useFamilyStore((s) => s.isLoading);
+  const fetchSharedData = useFamilySharedDataStore((s) => s.fetchSharedData);
+  const sharedLoading = useFamilySharedDataStore((s) => s.isLoading);
+  const medicines = useFamilySharedDataStore((s) => s.medicines);
+  const medicineLogs = useFamilySharedDataStore((s) => s.medicineLogs);
 
   const elderUid = connections[0]?.elderUid;
   const summary: ElderSummary | null = elderUid ? elderSummaries[elderUid] ?? null : null;
+
+  const [refreshing, setRefreshing] = useState(false);
 
   const medProgress = summary?.medicineProgress ?? { total: 0, taken: 0, rate: 0 };
   const missedDoses = summary?.missedDoses ?? [];
@@ -38,12 +47,27 @@ export default function FamilyMedicinesScreen() {
     [summary],
   );
 
+  const doseLogsPreview = useMemo(() => medicineLogs.slice(0, 30), [medicineLogs]);
+
   const fadeIn = useRef(new Animated.Value(0)).current;
   useEffect(() => {
     Animated.timing(fadeIn, { toValue: 1, duration: 400, useNativeDriver: true }).start();
   }, []);
 
-  if (isLoading && !summary) {
+  useFocusEffect(
+    useCallback(() => {
+      if (user?.uid) void fetchSharedData(user.uid);
+    }, [user?.uid, fetchSharedData]),
+  );
+
+  const onRefresh = useCallback(async () => {
+    if (!user?.uid) return;
+    setRefreshing(true);
+    await fetchSharedData(user.uid);
+    setRefreshing(false);
+  }, [user?.uid, fetchSharedData]);
+
+  if ((isLoading || sharedLoading) && !summary) {
     return (
       <View style={[st.root, { paddingTop: insets.top }]}>
         <LoadingState variant="skeleton" rows={3} message="Loading medicines…" />
@@ -61,6 +85,9 @@ export default function FamilyMedicinesScreen() {
             { paddingTop: insets.top + spacing.lg, paddingBottom: insets.bottom + layout.screenPaddingBottom },
           ]}
           showsVerticalScrollIndicator={false}
+          refreshControl={
+            <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.primary} />
+          }
         >
           <Text style={st.title}>Medicine Tracker</Text>
           <Text style={st.subtitle}>
@@ -102,6 +129,58 @@ export default function FamilyMedicinesScreen() {
               </View>
             </View>
           </AppCard>
+
+          {medicines.length > 0 && (
+            <>
+              <Text style={st.sectionTitle}>All medicines</Text>
+              {medicines.map((m) => {
+                const cfg = STATUS_CFG[m.status] ?? STATUS_CFG.upcoming;
+                return (
+                  <AppCard key={m.id} shadow="sm" style={st.medItemCard}>
+                    <View style={st.doseRow}>
+                      <View style={[st.doseIcon, { backgroundColor: cfg.bg }]}>
+                        <Ionicons name={cfg.icon} size={18} color={cfg.color} />
+                      </View>
+                      <View style={st.doseInfo}>
+                        <Text style={st.doseName}>{m.name}</Text>
+                        <Text style={st.doseDosage}>
+                          {m.dosage} · {m.frequency}
+                        </Text>
+                        <Text style={st.doseTime}>
+                          Reminders: {(m.reminderTimes?.length ? m.reminderTimes : [m.time]).join(', ')}
+                        </Text>
+                      </View>
+                      <View style={[st.statusBadge, { backgroundColor: cfg.bg }]}>
+                        <Text style={[st.statusText, { color: cfg.color }]}>{cfg.label}</Text>
+                      </View>
+                    </View>
+                  </AppCard>
+                );
+              })}
+            </>
+          )}
+
+          {medicineLogs.length > 0 && (
+            <>
+              <Text style={st.sectionTitle}>Dose logs</Text>
+              <AppCard shadow="sm">
+                {doseLogsPreview.map((log, i) => (
+                  <View
+                    key={log.id}
+                    style={[st.logRow, i < doseLogsPreview.length - 1 ? st.logRowBorder : null]}
+                  >
+                    <View style={st.logMain}>
+                      <Text style={st.logName}>{log.medicineName}</Text>
+                      <Text style={st.logTime}>
+                        {new Date(log.timestamp).toLocaleString()}
+                      </Text>
+                    </View>
+                    <Text style={st.logAction}>{log.action}</Text>
+                  </View>
+                ))}
+              </AppCard>
+            </>
+          )}
 
           {/* Missed doses */}
           {missedDoses.length > 0 && (
@@ -148,10 +227,10 @@ export default function FamilyMedicinesScreen() {
             </>
           )}
 
-          {medProgress.total === 0 && (
+          {medProgress.total === 0 && medicines.length === 0 && (
             <EmptyState
               variant="medicine"
-              title="No medicines added yet"
+              title="No medicines available"
               message="Medicines will appear here once the linked elderly user adds them."
             />
           )}
@@ -190,6 +269,20 @@ const st = StyleSheet.create({
   statLabel: { ...textStyles.tiny, color: colors.primarySoft, marginTop: 2 },
 
   sectionTitle: { ...textStyles.h3, color: colors.text, marginTop: spacing.xl, marginBottom: spacing.md },
+
+  medItemCard: { marginBottom: spacing.sm },
+  logRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: spacing.md,
+    gap: spacing.md,
+  },
+  logRowBorder: { borderBottomWidth: 1, borderBottomColor: colors.divider },
+  logMain: { flex: 1 },
+  logName: { ...textStyles.caption, color: colors.text, fontWeight: '600' },
+  logTime: { ...textStyles.tiny, color: colors.textMuted, marginTop: 2 },
+  logAction: { ...textStyles.caption, color: colors.textSecondary, fontWeight: '700', textTransform: 'capitalize' },
 
   doseCard: { marginBottom: spacing.sm },
   doseRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },

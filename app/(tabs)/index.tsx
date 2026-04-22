@@ -15,7 +15,7 @@ import {
 import { colors, spacing, textStyles, radius, shadows } from '@/theme';
 import {
   useAuthStore,
-  useProfileStore,
+  useMedicalStore,
   useMedicineStore,
   useAppointmentsStore,
   useVitalsStore,
@@ -84,7 +84,8 @@ export default function HomeScreen() {
   const router = useRouter();
   const { t } = useTranslation();
   const user = useAuthStore((st) => st.user);
-  const { medicalInfo, conditions } = useProfileStore();
+  const medicalInfo = useMedicalStore((st) => st.medicalInfo);
+  const conditions = medicalInfo.conditions;
   const medicines = useMedicineStore((st) => st.medicines);
   const doseLogs = useMedicineStore((st) => st.doseLogs);
   const readings = useVitalsStore((st) => st.readings);
@@ -120,7 +121,7 @@ export default function HomeScreen() {
   const nextAppt = useMemo(() => getUpcomingAppts()[0], [getUpcomingAppts, appointments]);
 
   const ageLabel = user?.age != null ? t('home.age', { age: user.age }) : '—';
-  const bloodLabel = medicalInfo.bloodType?.trim()
+  const bloodLabel = medicalInfo.bloodType
     ? t('home.bloodType', { type: medicalInfo.bloodType })
     : '—';
 
@@ -188,8 +189,8 @@ export default function HomeScreen() {
                   <Text style={s.conditionsEmpty}>—</Text>
                 ) : (
                   conditions.map((c) => (
-                    <View key={c.id} style={s.conditionChip}>
-                      <Text style={s.conditionText}>{c.label}</Text>
+                    <View key={c} style={s.conditionChip}>
+                      <Text style={s.conditionText}>{c}</Text>
                     </View>
                   ))
                 )}

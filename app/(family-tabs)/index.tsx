@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
+import { useFocusEffect } from '@react-navigation/native';
 import {
   View,
   Text,
@@ -13,11 +14,22 @@ import {
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
+import { useTranslation } from 'react-i18next';
 import { NoLinkedElderView } from '@/components/family';
 import { AppCard, AvatarBadge, LoadingState, EmptyState } from '@/components/ui';
 import { colors, spacing, textStyles, radius, shadows, layout } from '@/theme';
-import { useFamilyStore, useAuthStore } from '@/store';
+import { useFamilyStore, useAuthStore, useAlertsStore, useContactStore, useFamilySharedDataStore } from '@/store';
 import type { ElderSummary } from '@/store/types';
+
+function formatRelativeTime(iso: string): string {
+  const diff = Date.now() - new Date(iso).getTime();
+  const mins = Math.floor(diff / 60_000);
+  if (mins < 1) return 'Just now';
+  if (mins < 60) return `${mins} min ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs} hr ago`;
+  return `${Math.floor(hrs / 24)} days ago`;
+}
 
 const QUICK_ACTIONS = [
   { id: 'medicines', label: 'Medicines',  icon: 'medical' as const,   color: colors.success,   bg: colors.successLight, route: '/(family-tabs)/medicines' },
@@ -36,6 +48,7 @@ const ACTIVITY_ICONS: Record<string, { icon: keyof typeof Ionicons.glyphMap; col
 
 export default function FamilyDashboard() {
   const router = useRouter();
+  const { t } = useTranslation();
   const insets = useSafeAreaInsets();
 
   const user = useAuthStore((s) => s.user);
@@ -43,11 +56,49 @@ export default function FamilyDashboard() {
   const connections = useFamilyStore((s) => s.connections);
   const elderSummaries = useFamilyStore((s) => s.elderSummaries);
   const fetchElderSummary = useFamilyStore((s) => s.fetchElderSummary);
+  const fetchSharedData = useFamilySharedDataStore((s) => s.fetchSharedData);
+  const sharedLoading = useFamilySharedDataStore((s) => s.isLoading);
+  const linkedElderlyProfile = useFamilySharedDataStore((s) => s.linkedElderlyProfile);
+  const sosAlerts = useAlertsStore((s) => s.alerts);
+  const fetchAlerts = useAlertsStore((s) => s.fetchAlerts);
+  const linkedContacts = useContactStore((s) => s.linkedContacts);
+  const fetchLinkedContacts = useContactStore((s) => s.fetchContacts);
 
   const primaryConnection = connections[0];
   const elderUid = primaryConnection?.elderUid;
   const summary: ElderSummary | null = elderUid ? elderSummaries[elderUid] ?? null : null;
   const elderName = summary?.profile.displayName ?? 'Elder';
+
+  const elderLinkedContact = useMemo(
+    () =>
+      linkedContacts.find(
+        (c) => c.role === 'elderly' && (!elderUid || c.linkedUserId === elderUid),
+      ),
+    [linkedContacts, elderUid],
+  );
+
+  const elderDisplayPhone = useMemo(() => {
+    const raw =
+      linkedElderlyProfile?.phone?.trim() ||
+      elderLinkedContact?.phone?.trim() ||
+      '';
+    return raw;
+  }, [linkedElderlyProfile?.phone, elderLinkedContact?.phone]);
+
+  const elderNames = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const c of connections) {
+      const s = elderSummaries[c.elderUid];
+      map[c.elderUid] = s?.profile.displayName ?? 'Elder';
+    }
+    return map;
+  }, [connections, elderSummaries]);
+
+  /** Realtime feed can include missed-medicine rows; SOS strip shows emergency-only. */
+  const trueSosAlerts = useMemo(
+    () => sosAlerts.filter((a) => a.alertType !== 'missed_medicine'),
+    [sosAlerts],
+  );
 
   const [refreshing, setRefreshing] = useState(false);
 
@@ -62,20 +113,40 @@ export default function FamilyDashboard() {
     }
   }, [elderUid]);
 
+  useFocusEffect(
+    useCallback(() => {
+      if (user?.uid) {
+        void fetchSharedData(user.uid);
+      }
+    }, [user?.uid, fetchSharedData]),
+  );
+
   const onRefresh = useCallback(async () => {
     if (!elderUid || !primaryConnection) return;
     setRefreshing(true);
-    await fetchElderSummary(elderUid, primaryConnection.role);
+    const tasks: Promise<unknown>[] = [
+      fetchElderSummary(elderUid, primaryConnection.role),
+      user?.uid ? fetchSharedData(user.uid) : Promise.resolve(),
+    ];
+    if (user?.uid) {
+      tasks.push(fetchAlerts(user.uid));
+      tasks.push(fetchLinkedContacts(user.uid));
+    }
+    await Promise.all(tasks);
     setRefreshing(false);
-  }, [elderUid, primaryConnection, fetchElderSummary]);
+  }, [elderUid, primaryConnection, fetchElderSummary, fetchSharedData, fetchAlerts, fetchLinkedContacts, user?.uid]);
 
   const handleCallElder = useCallback(() => {
-    const phone = summary?.profile.uid;
-    Alert.alert('Contact Elder', 'Call or message your linked elder?', [
+    const raw = elderLinkedContact?.phone?.replace(/\s/g, '') ?? '';
+    if (!raw) {
+      Alert.alert('No phone number', 'Add a phone number in the elder profile, or pull to refresh after linking.');
+      return;
+    }
+    Alert.alert('Contact Elder', `Call ${elderName}?`, [
       { text: 'Cancel', style: 'cancel' },
-      { text: 'Call', onPress: () => Linking.openURL('tel:').catch(() => {}) },
+      { text: 'Call', onPress: () => Linking.openURL(`tel:${raw}`).catch(() => {}) },
     ]);
-  }, [summary]);
+  }, [elderLinkedContact?.phone, elderName]);
 
   const healthScore = summary?.healthScore.overall ?? 0;
   const scoreColor = healthScore >= 80 ? colors.success : healthScore >= 60 ? colors.warning : colors.error;
@@ -92,7 +163,7 @@ export default function FamilyDashboard() {
   const upcomingAppts = summary?.upcomingAppointments ?? [];
   const recentActivity = summary?.recentActivity ?? [];
 
-  if (isLoading && !summary) {
+  if ((isLoading || sharedLoading) && !summary) {
     return (
       <View style={[st.root, { paddingTop: insets.top }]}>
         <LoadingState variant="skeleton" rows={4} message="Loading family data…" />
@@ -143,10 +214,24 @@ export default function FamilyDashboard() {
                   {summary?.profile.age ? `Age ${summary.profile.age}` : ''}
                   {summary?.profile.district ? ` · ${summary.profile.district}` : ''}
                 </Text>
+                {linkedElderlyProfile?.language ? (
+                  <Text style={st.relLine}>Language: {linkedElderlyProfile.language}</Text>
+                ) : null}
                 {primaryConnection?.relation ? (
                   <Text style={st.relLine}>Relationship with elderly: {primaryConnection.relation}</Text>
                 ) : null}
-                <Text style={st.linkStatus}>Link status: Connected</Text>
+                <Text style={st.linkStatus}>
+                  Link status: {primaryConnection?.status === 'active' ? 'Connected' : primaryConnection?.status ?? '—'}
+                  {primaryConnection?.linkedAt
+                    ? ` · Linked ${new Date(primaryConnection.linkedAt).toLocaleDateString()}`
+                    : ''}
+                </Text>
+                <View style={st.linkedPhoneRow}>
+                  <Ionicons name="call-outline" size={12} color={colors.primarySoft} />
+                  <Text style={[st.linkedPhone, !elderDisplayPhone && st.linkedPhoneMuted]}>
+                    {elderDisplayPhone || t('profile.phoneNotAvailable')}
+                  </Text>
+                </View>
               </View>
               <View style={[st.scoreBadge, { backgroundColor: scoreColor + '18' }]}>
                 <Text style={[st.scoreValue, { color: scoreColor }]}>{healthScore}</Text>
@@ -187,6 +272,50 @@ export default function FamilyDashboard() {
               </TouchableOpacity>
             ))}
           </View>
+
+          {/* Emergency Alerts */}
+          {trueSosAlerts.length > 0 && (
+            <>
+              <SectionHeader
+                title="Emergency Alerts"
+                sub="Latest SOS from your linked elder"
+                alert={trueSosAlerts.length}
+              />
+              {trueSosAlerts.slice(0, 3).map((a) => {
+                const who = elderNames[a.elderUid] ?? 'Elder';
+                const loc =
+                  a.latitude != null && a.longitude != null
+                    ? `${a.latitude.toFixed(4)}, ${a.longitude.toFixed(4)}`
+                    : null;
+                const mapsUrl =
+                  loc
+                    ? `https://www.google.com/maps/search/?api=1&query=${a.latitude},${a.longitude}`
+                    : null;
+                return (
+                  <AppCard
+                    key={a.id}
+                    shadow="sm"
+                    style={st.alertCard}
+                    onPress={mapsUrl ? () => Linking.openURL(mapsUrl).catch(() => {}) : undefined}
+                  >
+                    <View style={st.sosRow}>
+                      <View style={[st.sosIcon, { backgroundColor: colors.errorLight }]}>
+                        <Ionicons name="alert-circle" size={22} color={colors.error} />
+                      </View>
+                      <View style={st.sosInfo}>
+                        <Text style={st.sosTitle}>SOS from {who}</Text>
+                        <Text style={st.sosSub}>
+                          {a.message?.trim() ? a.message : loc ?? 'Location unavailable'}
+                        </Text>
+                        {mapsUrl && <Text style={st.sosMapHint}>Tap to open on map</Text>}
+                      </View>
+                      <Text style={st.sosTime}>{formatRelativeTime(a.createdAt)}</Text>
+                    </View>
+                  </AppCard>
+                );
+              })}
+            </>
+          )}
 
           {/* Medicines Today */}
           <SectionHeader title="Medicines Today" sub={`${medProgress.taken}/${medProgress.total} taken`} />
@@ -332,6 +461,14 @@ const st = StyleSheet.create({
   profileAge: { ...textStyles.caption, color: colors.primarySoft, marginTop: 2 },
   relLine: { ...textStyles.caption, color: colors.primarySoft, marginTop: spacing.xs, fontWeight: '600' },
   linkStatus: { ...textStyles.tiny, color: 'rgba(255,255,255,0.85)', marginTop: spacing.xs },
+  linkedPhoneRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+    marginTop: spacing.xs,
+  },
+  linkedPhone: { ...textStyles.caption, color: colors.primarySoft, fontWeight: '600' },
+  linkedPhoneMuted: { fontStyle: 'italic' as const, opacity: 0.9 },
   scoreBadge: {
     alignItems: 'center', paddingHorizontal: spacing.md,
     paddingVertical: spacing.sm, borderRadius: radius.lg,
@@ -380,6 +517,13 @@ const st = StyleSheet.create({
   medFill: { height: 8, borderRadius: 4, backgroundColor: colors.success },
 
   alertCard: { marginBottom: spacing.sm },
+  sosRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  sosIcon: { width: 44, height: 44, borderRadius: radius.lg, alignItems: 'center', justifyContent: 'center' },
+  sosInfo: { flex: 1 },
+  sosTitle: { ...textStyles.bodyMedium, color: colors.error, fontWeight: '800' },
+  sosSub: { ...textStyles.tiny, color: colors.textSecondary, marginTop: 2 },
+  sosMapHint: { ...textStyles.tiny, color: colors.info, marginTop: 2, fontWeight: '600' },
+  sosTime: { ...textStyles.tiny, color: colors.error, fontWeight: '700' },
   doseRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
   doseIcon: { width: 40, height: 40, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center' },
   doseInfo: { flex: 1 },

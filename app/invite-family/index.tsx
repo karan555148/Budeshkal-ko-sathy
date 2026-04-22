@@ -6,7 +6,7 @@ import * as Clipboard from 'expo-clipboard';
 import { Ionicons } from '@expo/vector-icons';
 import { AppCard, AppButton } from '@/components/ui';
 import { colors, spacing, textStyles, radius, shadows, layout } from '@/theme';
-import { isConfigured } from '@/config/firebase';
+import { isSupabaseConfigured } from '@/services/supabase';
 import { useAuthStore, useFamilyStore } from '@/store';
 import { INVITE_RELATIONSHIP_OPTIONS, accessRoleForRelationship } from '@/constants/familyInvite';
 import type { InviteRelationship } from '@/store/types';
@@ -25,7 +25,7 @@ export default function InviteFamilyScreen() {
   const isElder = user?.role === 'elderly' || user?.role === undefined;
 
   const handleGenerate = useCallback(async () => {
-    if (!isConfigured) {
+    if (!isSupabaseConfigured) {
       Alert.alert('Not available', 'Add Firebase configuration to generate invite codes.');
       return;
     }
@@ -55,7 +55,7 @@ export default function InviteFamilyScreen() {
   }, [generated?.code]);
 
   const handleNewCode = useCallback(async () => {
-    if (!isConfigured || !user?.uid || !relationship) {
+    if (!isSupabaseConfigured || !user?.uid || !relationship) {
       Alert.alert('Select relationship', 'Choose a relationship first.');
       return;
     }

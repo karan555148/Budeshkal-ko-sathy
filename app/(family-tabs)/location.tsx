@@ -1,4 +1,5 @@
-import { useEffect, useRef, useCallback } from 'react';
+import { useEffect, useRef, useCallback, useMemo } from 'react';
+import { useFocusEffect } from '@react-navigation/native';
 import {
   View,
   Text,
@@ -12,34 +13,71 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { AppCard, AppButton, EmptyState, LoadingState } from '@/components/ui';
 import { colors, spacing, textStyles, radius, shadows, layout } from '@/theme';
-import { useFamilyStore } from '@/store';
+import { useFamilyStore, useAuthStore, useAlertsStore, useFamilySharedDataStore } from '@/store';
 import type { ElderSummary } from '@/store/types';
 
 export default function FamilyLocationScreen() {
   const insets = useSafeAreaInsets();
 
+  const user = useAuthStore((s) => s.user);
   const connections = useFamilyStore((s) => s.connections);
   const elderSummaries = useFamilyStore((s) => s.elderSummaries);
   const isLoading = useFamilyStore((s) => s.isLoading);
+  const fetchSharedData = useFamilySharedDataStore((s) => s.fetchSharedData);
+  const sharedLoading = useFamilySharedDataStore((s) => s.isLoading);
+  const sosAlerts = useAlertsStore((s) => s.alerts);
+  const fetchAlerts = useAlertsStore((s) => s.fetchAlerts);
 
   const elderUid = connections[0]?.elderUid;
   const summary: ElderSummary | null = elderUid ? elderSummaries[elderUid] ?? null : null;
   const elderName = summary?.profile.displayName ?? 'Elder';
+
+  const lastSosWithLocation = useMemo(() => {
+    if (!elderUid) return null;
+    return sosAlerts.find(
+      (a) => a.elderUid === elderUid && a.latitude != null && a.longitude != null,
+    );
+  }, [sosAlerts, elderUid]);
+
+  const lastUpdated =
+    lastSosWithLocation?.createdAt != null
+      ? new Date(lastSosWithLocation.createdAt).toLocaleString()
+      : null;
+  const coordsText =
+    lastSosWithLocation?.latitude != null && lastSosWithLocation?.longitude != null
+      ? `${lastSosWithLocation.latitude.toFixed(5)}, ${lastSosWithLocation.longitude.toFixed(5)}`
+      : null;
+  const mapsUrl =
+    lastSosWithLocation?.latitude != null && lastSosWithLocation?.longitude != null
+      ? `https://www.google.com/maps/search/?api=1&query=${lastSosWithLocation.latitude},${lastSosWithLocation.longitude}`
+      : null;
 
   const fadeIn = useRef(new Animated.Value(0)).current;
   useEffect(() => {
     Animated.timing(fadeIn, { toValue: 1, duration: 400, useNativeDriver: true }).start();
   }, []);
 
+  useFocusEffect(
+    useCallback(() => {
+      if (!user?.uid) return;
+      void fetchSharedData(user.uid);
+      void fetchAlerts(user.uid);
+    }, [user?.uid, fetchSharedData, fetchAlerts]),
+  );
+
   const handleCall = useCallback(() => {
     Linking.openURL('tel:').catch(() => {});
   }, []);
 
   const handleOpenMap = useCallback(() => {
+    if (mapsUrl) {
+      Linking.openURL(mapsUrl).catch(() => {});
+      return;
+    }
     Linking.openURL('https://maps.google.com').catch(() => {});
-  }, []);
+  }, [mapsUrl]);
 
-  if (isLoading && !summary) {
+  if ((isLoading || sharedLoading) && !summary) {
     return (
       <View style={[st.root, { paddingTop: insets.top }]}>
         <LoadingState variant="skeleton" rows={3} message="Loading location…" />
@@ -69,7 +107,9 @@ export default function FamilyLocationScreen() {
               </View>
               <Text style={st.mapText}>Map View</Text>
               <Text style={st.mapSub}>
-                Location data will appear here when the elder has location sharing enabled.
+                {lastSosWithLocation
+                  ? 'Last known position from an emergency (SOS) alert. Tap below to open in Maps.'
+                  : 'Location appears when the linked elder triggers SOS with location enabled.'}
               </Text>
               <TouchableOpacity style={st.openMapBtn} onPress={handleOpenMap} activeOpacity={0.7}>
                 <Ionicons name="open-outline" size={16} color={colors.info} />
@@ -86,7 +126,9 @@ export default function FamilyLocationScreen() {
               </View>
               <View style={st.statusInfo}>
                 <Text style={st.statusTitle}>Safe Zone Status</Text>
-                <Text style={st.statusValue}>No data available</Text>
+                <Text style={st.statusValue}>
+                  {lastSosWithLocation ? 'Last SOS included location' : 'No SOS with location yet'}
+                </Text>
               </View>
             </View>
           </AppCard>
@@ -98,7 +140,7 @@ export default function FamilyLocationScreen() {
               </View>
               <View style={st.statusInfo}>
                 <Text style={st.statusTitle}>Last Updated</Text>
-                <Text style={st.statusValue}>--</Text>
+                <Text style={st.statusValue}>{lastUpdated ?? '—'}</Text>
               </View>
             </View>
           </AppCard>
@@ -110,7 +152,7 @@ export default function FamilyLocationScreen() {
               </View>
               <View style={st.statusInfo}>
                 <Text style={st.statusTitle}>Coordinates</Text>
-                <Text style={st.statusValue}>--</Text>
+                <Text style={st.statusValue}>{coordsText ?? '—'}</Text>
               </View>
             </View>
           </AppCard>

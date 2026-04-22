@@ -1,3 +1,4 @@
+export { BrandedLogo } from './BrandedLogo';
 export { ScreenContainer } from './ScreenContainer';
 export { AppButton } from './AppButton';
 export { AppInput } from './AppInput';

@@ -114,6 +114,9 @@ const en = {
     callFamily: 'Call Family',
     shareLocation: 'Share Location',
     sendSMS: 'Send SMS',
+    registeredNumber: 'Registered number',
+    registeredNumberHint: 'This number is added automatically when you send SOS or emergency SMS.',
+    registeredNumberMissing: 'Not on file — update your profile after login.',
     missedDose: 'Missed Dose',
     emergencyContacts: 'Emergency Contacts',
     quickActions: 'Quick Actions',
@@ -165,6 +168,16 @@ const en = {
   // ─── Profile & Settings ────────────────────────────────────
   profile: {
     title: 'Profile & Settings',
+    familyTitle: 'Family account',
+    familyBadge: 'Care network member',
+    familyCareLinks: 'Care links',
+    familyQuickSummary: 'Your app preferences — elder health details stay on the Family Portal tab.',
+    linkedFamilyMembers: 'Linked family members',
+    linkedElderlyUser: 'Linked elderly',
+    linkedCareHint: 'Phone and details sync automatically when you connect with an invite code.',
+    phoneNotAvailable: 'Phone not available',
+    registeredPhone: 'Registered number',
+    registeredPhoneHint: 'The mobile number you used to sign up.',
     editProfile: 'Edit Profile',
     editProfileMsg: 'Profile editing will be available in a future update.',
     medicalInfo: 'MEDICAL INFORMATION',
@@ -174,6 +187,11 @@ const en = {
     emergencyContacts: 'EMERGENCY CONTACTS',
     more: 'MORE',
     bloodType: 'Blood Type',
+    sex: 'Sex',
+    sexMale: 'Male',
+    sexFemale: 'Female',
+    sexOther: 'Other',
+    sexPreferNot: 'Prefer not to say',
     height: 'Height',
     weight: 'Weight',
     primaryDoctor: 'Primary Doctor',
@@ -198,6 +216,8 @@ const en = {
     aboutApp: 'About This App',
     aboutAppDesc: 'Version {{version}}',
     manageContacts: 'Manage Emergency Contacts',
+    editMedicalInfo: 'Edit Medical Info',
+    notAdded: 'Not added',
     logOut: 'Log Out',
     logOutConfirm: 'Are you sure you want to log out?',
     madeInNepal: 'Made with care in Nepal',
@@ -214,6 +234,24 @@ const en = {
     fontLarge: 'Large',
     fontExtraLarge: 'Extra Large',
     selectFontSize: 'Select Text Size',
+  },
+
+  medicalProfile: {
+    stepLabel: 'Health setup',
+    title: 'Complete Medical Profile',
+    subtitle: 'Add your health details to personalize your care',
+    bloodType: 'BLOOD TYPE',
+    sex: 'SEX',
+    heightCm: 'Height (cm)',
+    heightPlaceholder: 'e.g. 165',
+    weightKg: 'Weight (kg)',
+    weightPlaceholder: 'e.g. 68',
+    conditions: 'CONDITIONS',
+    allergies: 'ALLERGIES',
+    tapToToggle: 'Tap to add or remove',
+    saveContinue: 'Save & continue',
+    skipForNow: 'Skip for now',
+    elderlyOnlyWarning: 'Only elderly users can edit medical information.',
   },
 
   // ─── Family Portal ─────────────────────────────────────────
@@ -322,4 +360,18 @@ const en = {
 } as const;
 
 export default en;
-export type TranslationKeys = typeof en;
+
+/**
+ * Structural translation shape. We deep-widen string literals from `typeof en`
+ * to `string` so other locales (e.g. Nepali) can use different text while
+ * retaining the same key structure.
+ */
+type Widen<T> = T extends readonly (infer U)[]
+  ? Widen<U>[]
+  : T extends string
+    ? string
+    : T extends object
+      ? { [K in keyof T]: Widen<T[K]> }
+      : T;
+
+export type TranslationKeys = Widen<typeof en>;

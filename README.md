@@ -76,15 +76,11 @@ src/
 │   ├── ui/                       # Design system (AppButton, AppCard, etc.)
 │   ├── appointments/             # AppointmentForm
 │   └── contacts/                 # ContactForm
-├── config/
-│   └── firebase.ts               # Firebase config (env vars)
 ├── context/
 │   └── AccessibilityContext.tsx   # Font scaling, touch targets, a11y
-├── dev/
-│   └── seedDev.ts                # Dev-only data seeding utility
 ├── hooks/
 │   ├── index.ts
-│   └── useFadeIn.ts              # Shared fade-in animation hook
+│   └── useFamilyLogout.ts
 ├── i18n/
 │   ├── index.ts                  # i18next config
 │   └── locales/                  # en.ts, ne.ts
@@ -118,6 +114,8 @@ src/
     ├── spacing.ts                # 4-point grid
     ├── radius.ts                 # Border radius tokens
     └── shadows.ts                # Platform-aware shadows
+
+> **Imports:** use explicit service paths (e.g. `@/services/supabase`); there is no `@/services` barrel file.
 
 scripts/
 ├── seed.ts                       # CLI seed validator + printer
@@ -180,18 +178,14 @@ npm run web              # Open in browser
 
 Scan the QR code with **Expo Go** on your phone, or press `a` (Android) / `i` (iOS) in the terminal.
 
-### Seeding Development Data
+### Seeding development data (CLI)
 
 ```bash
-# Validate all seed fixtures
-npm run seed:validate
-
-# Seed from within the running app (in React Native debugger):
-import { seedAllStores } from '@/dev/seedDev';
-await seedAllStores();
+npm run seed:validate   # Validate JSON fixtures
+npm run seed:print      # Print fixtures
 ```
 
-See `scripts/SEED_README.md` for full seeding documentation.
+See `scripts/SEED_README.md` for details.
 
 ## Design Principles
 

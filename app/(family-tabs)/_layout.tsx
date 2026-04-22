@@ -3,6 +3,7 @@ import { Platform, StyleSheet, Text, TouchableOpacity } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, textStyles, spacing, shadows, layout } from '@/theme';
 import { useFamilyStore } from '@/store/useFamilyStore';
+import { useNotificationStore } from '@/store/useNotificationStore';
 import { useFamilyLogout } from '@/hooks/useFamilyLogout';
 
 type TabIcon = keyof typeof Ionicons.glyphMap;
@@ -20,10 +21,12 @@ const TAB_ITEMS: TabDef[] = [
   { name: 'vitals',    title: 'Vitals',     icon: 'heart-outline',      iconFocused: 'heart' },
   { name: 'alerts',    title: 'Alerts',     icon: 'notifications-outline', iconFocused: 'notifications' },
   { name: 'location',  title: 'Location',   icon: 'location-outline',   iconFocused: 'location' },
+  { name: 'profile',   title: 'Profile',    icon: 'person-outline',     iconFocused: 'person' },
 ];
 
 export default function FamilyTabsLayout() {
   const connections = useFamilyStore((s) => s.connections);
+  const unreadFamilyAlerts = useNotificationStore((s) => s.familyUnreadAlertCount);
   const unlinked = connections.length === 0;
   const { logout, isLoggingOut } = useFamilyLogout();
 
@@ -43,12 +46,12 @@ export default function FamilyTabsLayout() {
           name={tab.name}
           options={{
             title: tab.title,
-            headerShown: unlinked && tab.name !== 'index',
+            headerShown: unlinked && tab.name !== 'index' && tab.name !== 'profile',
             headerStyle: { backgroundColor: colors.background },
             headerTintColor: colors.text,
             headerTitleStyle: { fontWeight: '600', color: colors.text },
             headerRight:
-              unlinked && tab.name !== 'index'
+              unlinked && tab.name !== 'index' && tab.name !== 'profile'
                 ? () => (
                     <TouchableOpacity
                       onPress={logout}
@@ -70,6 +73,12 @@ export default function FamilyTabsLayout() {
                 color={color}
               />
             ),
+            tabBarBadge:
+              tab.name === 'alerts' && unreadFamilyAlerts > 0
+                ? unreadFamilyAlerts > 99
+                  ? '99+'
+                  : unreadFamilyAlerts
+                : undefined,
           }}
         />
       ))}

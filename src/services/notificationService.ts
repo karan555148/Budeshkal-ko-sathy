@@ -26,13 +26,17 @@
  */
 import * as Notifications from 'expo-notifications';
 import * as Device from 'expo-device';
+import Constants from 'expo-constants';
 import { Platform } from 'react-native';
 import type { Medicine, Appointment } from '@/store/types';
+import * as familyPushClient from '@/services/familyPushClient';
+import * as notificationTokenService from '@/services/notificationTokenService';
 
 // ─── Constants ──────────────────────────────────────────────────
 
 const CHANNEL_MEDICINE = 'medicine-reminders';
 const CHANNEL_SOS = 'sos-alerts';
+const CHANNEL_FAMILY = 'family-care-alerts';
 const MAX_TIMES_PER_MED = 8;
 
 // ─── Time parsing ───────────────────────────────────────────────
@@ -88,7 +92,8 @@ export async function initNotifications(): Promise<void> {
 
   Notifications.setNotificationHandler({
     handleNotification: async () => ({
-      shouldShowAlert: true,
+      shouldShowBanner: true,
+      shouldShowList: true,
       shouldPlaySound: true,
       shouldSetBadge: true,
     }),
@@ -113,6 +118,13 @@ export async function initNotifications(): Promise<void> {
       name: 'Appointment Reminders',
       importance: Notifications.AndroidImportance.HIGH,
       vibrationPattern: [0, 500, 200, 500],
+      sound: 'default',
+    });
+
+    await Notifications.setNotificationChannelAsync(CHANNEL_FAMILY, {
+      name: 'Family alerts',
+      importance: Notifications.AndroidImportance.HIGH,
+      vibrationPattern: [0, 500, 250, 500],
       sound: 'default',
     });
   }
@@ -140,6 +152,11 @@ export async function requestPermission(): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/** Same as {@link requestPermission}. */
+export async function requestNotificationPermissions(): Promise<boolean> {
+  return requestPermission();
 }
 
 /**
@@ -227,7 +244,16 @@ export async function rescheduleAllReminders(medicines: Medicine[]): Promise<voi
   const granted = await hasPermission();
   if (!granted) return;
 
-  await Notifications.cancelAllScheduledNotificationsAsync();
+  try {
+    const pending = await Notifications.getAllScheduledNotificationsAsync();
+    await Promise.all(
+      pending
+        .filter((n) => n.identifier.startsWith('med-'))
+        .map((n) => Notifications.cancelScheduledNotificationAsync(n.identifier).catch(() => {})),
+    );
+  } catch {
+    /* best-effort */
+  }
 
   const active = medicines.filter(
     (m) => m.status !== 'taken' && m.status !== 'missed',
@@ -310,6 +336,8 @@ function formatOffsetLabel(minutes: number): string {
 export async function scheduleAppointmentReminders(appt: Appointment): Promise<number> {
   if (!appt.reminder?.enabled) return 0;
 
+  await initNotifications();
+
   const apptTime = parseAppointmentDateTime(appt.date, appt.time);
   if (!apptTime) return 0;
 
@@ -321,9 +349,8 @@ export async function scheduleAppointmentReminders(appt: Appointment): Promise<n
 
   for (let i = 0; i < Math.min(offsets.length, MAX_APPT_NOTIFS); i++) {
     const fireAt = new Date(apptTime.getTime() - offsets[i] * 60_000);
-    const secondsUntil = Math.round((fireAt.getTime() - now) / 1000);
 
-    if (secondsUntil <= 0) continue;
+    if (fireAt.getTime() <= now) continue;
 
     try {
       await Notifications.scheduleNotificationAsync({
@@ -336,9 +363,8 @@ export async function scheduleAppointmentReminders(appt: Appointment): Promise<n
           ...(Platform.OS === 'android' && { channelId: CHANNEL_APPOINTMENTS }),
         },
         trigger: {
-          type: Notifications.SchedulableTriggerInputTypes.TIME_INTERVAL,
-          seconds: secondsUntil,
-          repeats: false,
+          type: Notifications.SchedulableTriggerInputTypes.DATE,
+          date: fireAt,
         },
       });
       scheduled++;
@@ -371,9 +397,98 @@ export async function rescheduleAppointmentReminders(appt: Appointment): Promise
   return scheduleAppointmentReminders(appt);
 }
 
+/**
+ * Rebuilds all appointment reminder notifications without touching medicine slots.
+ * Call after hydration or bulk appointment changes.
+ */
+export async function rescheduleAllAppointmentReminders(appointments: Appointment[]): Promise<void> {
+  await initNotifications();
+  const granted = await hasPermission();
+  if (!granted) return;
+  try {
+    const pending = await Notifications.getAllScheduledNotificationsAsync();
+    await Promise.all(
+      pending
+        .filter((n) => n.identifier.startsWith('appt-'))
+        .map((n) => Notifications.cancelScheduledNotificationAsync(n.identifier).catch(() => {})),
+    );
+  } catch {
+    /* ignore */
+  }
+  const active = appointments.filter((a) => !['cancelled', 'completed', 'missed'].includes(a.status));
+  for (const a of active) {
+    if (a.reminder?.enabled) {
+      await scheduleAppointmentReminders(a);
+    }
+  }
+}
+
+/** API name used in spec — forwards to {@link scheduleMedicineReminders}. */
+export const scheduleLocalMedicineReminder = scheduleMedicineReminders;
+
+/** API name — forwards to {@link scheduleAppointmentReminders}. */
+export const scheduleAppointmentReminder = scheduleAppointmentReminders;
+
+export async function cancelNotification(notificationId: string): Promise<void> {
+  await Notifications.cancelScheduledNotificationAsync(notificationId).catch(() => {});
+}
+
+export const cancelNotificationsForMedicine = cancelMedicineReminders;
+export const cancelNotificationsForAppointment = cancelAppointmentReminders;
+
+// ═══════════════════════════════════════════════════════════════
+//  PUSH TOKEN (Expo) + family remote alerts
+// ═══════════════════════════════════════════════════════════════
+
+/**
+ * Obtains an Expo push token. Returns null on failure (simulator, Expo Go limits, no EAS projectId).
+ * Production: configure EAS projectId in app.json / eas.json for reliable push.
+ */
+export async function registerForPushNotifications(): Promise<string | null> {
+  const ok = await requestPermission();
+  if (!ok) return null;
+  try {
+    const projectId =
+      (Constants.expoConfig?.extra as { eas?: { projectId?: string } } | undefined)?.eas?.projectId ??
+      Constants.easConfig?.projectId;
+    const token = await Notifications.getExpoPushTokenAsync(
+      projectId ? { projectId } : undefined,
+    );
+    return token.data;
+  } catch (e) {
+    console.warn('[notifications] Expo push token unavailable (Expo Go / no projectId):', e);
+    return null;
+  }
+}
+
+/**
+ * Registers for remote notifications and stores the token in Supabase for family push alerts.
+ * Safe no-op if unavailable.
+ */
+export async function registerAndPersistPushTokenForUser(userId: string | null): Promise<void> {
+  if (!userId) return;
+  await initNotifications();
+  const token = await registerForPushNotifications();
+  if (token) {
+    await notificationTokenService.persistExpoPushToken(userId, token);
+  }
+}
+
+export async function sendFamilyAlertNotification(payload: {
+  elderUserId: string;
+  kind: familyPushClient.FamilyPushKind;
+  title: string;
+  body: string;
+  data?: Record<string, string>;
+}): Promise<void> {
+  await familyPushClient.notifyLinkedFamilyMembers(payload);
+}
+
 // ═══════════════════════════════════════════════════════════════
 //  IMMEDIATE NOTIFICATIONS
 // ═══════════════════════════════════════════════════════════════
+
+export type LocalNotificationChannel = 'medicine' | 'family' | 'sos';
 
 /**
  * Fires an immediate notification (no delay). Used for missed dose alerts, etc.
@@ -382,21 +497,33 @@ export async function sendImmediate(
   title: string,
   body: string,
   data?: Record<string, unknown>,
+  channel: LocalNotificationChannel = 'medicine',
 ): Promise<void> {
   try {
+    const channelId =
+      channel === 'family' ? CHANNEL_FAMILY : channel === 'sos' ? CHANNEL_SOS : CHANNEL_MEDICINE;
     await Notifications.scheduleNotificationAsync({
       content: {
         title,
         body,
         data: data ?? {},
         sound: 'default',
-        ...(Platform.OS === 'android' && { channelId: CHANNEL_MEDICINE }),
+        ...(Platform.OS === 'android' && { channelId }),
       },
       trigger: null,
     });
   } catch {
     // Best-effort
   }
+}
+
+/** In-app style alert for family accounts when realtime fires (fallback when remote push unavailable). */
+export async function presentFamilyForegroundAlert(
+  title: string,
+  body: string,
+  data?: Record<string, unknown>,
+): Promise<void> {
+  await sendImmediate(title, body, { ...data, type: 'family-alert' }, 'family');
 }
 
 /**
@@ -460,3 +587,6 @@ export function onNotificationResponse(
 ): Notifications.EventSubscription {
   return Notifications.addNotificationResponseReceivedListener(callback);
 }
+
+/** Same as {@link onNotificationResponse} — use in root layout for navigation. */
+export const handleNotificationResponse = onNotificationResponse;

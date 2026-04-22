@@ -1,4 +1,5 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { useFocusEffect } from '@react-navigation/native';
 import {
   View,
   Text,
@@ -6,12 +7,13 @@ import {
   ScrollView,
   TouchableOpacity,
   Animated,
+  RefreshControl,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { AppCard, EmptyState, LoadingState } from '@/components/ui';
 import { colors, spacing, textStyles, radius, shadows, layout } from '@/theme';
-import { useFamilyStore } from '@/store';
+import { useFamilyStore, useAuthStore, useFamilySharedDataStore } from '@/store';
 import type { ElderSummary, VitalSummary, VitalReading } from '@/store/types';
 
 type TabId = 'latest' | 'all';
@@ -28,22 +30,59 @@ export default function FamilyVitalsScreen() {
   const insets = useSafeAreaInsets();
   const [tab, setTab] = useState<TabId>('latest');
 
+  const user = useAuthStore((s) => s.user);
   const connections = useFamilyStore((s) => s.connections);
   const elderSummaries = useFamilyStore((s) => s.elderSummaries);
   const isLoading = useFamilyStore((s) => s.isLoading);
+  const fetchSharedData = useFamilySharedDataStore((s) => s.fetchSharedData);
+  const sharedLoading = useFamilySharedDataStore((s) => s.isLoading);
+  const medicalInfo = useFamilySharedDataStore((s) => s.medicalInfo);
+  const appointments = useFamilySharedDataStore((s) => s.appointments);
+  const storeVitals = useFamilySharedDataStore((s) => s.vitals);
+  const emergencyContacts = useFamilySharedDataStore((s) => s.emergencyContacts);
 
   const elderUid = connections[0]?.elderUid;
   const summary: ElderSummary | null = elderUid ? elderSummaries[elderUid] ?? null : null;
 
   const vitalSummaries = summary?.vitalSummaries ?? [];
-  const recentVitals = summary?.recentVitals ?? [];
+  const recentVitals = storeVitals.length > 0 ? storeVitals : summary?.recentVitals ?? [];
+
+  const [refreshing, setRefreshing] = useState(false);
+  const today = new Date().toISOString().slice(0, 10);
+  const upcomingAppts = useMemo(
+    () =>
+      [...appointments]
+        .filter((a) => a.date >= today)
+        .sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time)),
+    [appointments, today],
+  );
+  const pastAppts = useMemo(
+    () =>
+      [...appointments]
+        .filter((a) => a.date < today)
+        .sort((a, b) => b.date.localeCompare(a.date)),
+    [appointments, today],
+  );
 
   const fadeIn = useRef(new Animated.Value(0)).current;
   useEffect(() => {
     Animated.timing(fadeIn, { toValue: 1, duration: 400, useNativeDriver: true }).start();
   }, []);
 
-  if (isLoading && !summary) {
+  useFocusEffect(
+    useCallback(() => {
+      if (user?.uid) void fetchSharedData(user.uid);
+    }, [user?.uid, fetchSharedData]),
+  );
+
+  const onRefresh = useCallback(async () => {
+    if (!user?.uid) return;
+    setRefreshing(true);
+    await fetchSharedData(user.uid);
+    setRefreshing(false);
+  }, [user?.uid, fetchSharedData]);
+
+  if ((isLoading || sharedLoading) && !summary) {
     return (
       <View style={[st.root, { paddingTop: insets.top }]}>
         <LoadingState variant="skeleton" rows={3} message="Loading vitals…" />
@@ -61,11 +100,95 @@ export default function FamilyVitalsScreen() {
             { paddingTop: insets.top + spacing.lg, paddingBottom: insets.bottom + layout.screenPaddingBottom },
           ]}
           showsVerticalScrollIndicator={false}
+          refreshControl={
+            <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.primary} />
+          }
         >
-          <Text style={st.title}>Health Vitals</Text>
+          <Text style={st.title}>Health & Vitals</Text>
           <Text style={st.subtitle}>
-            {summary?.profile.displayName ?? 'Elder'}'s vital signs
+            {summary?.profile.displayName ?? 'Elder'}'s medical info and vital signs
           </Text>
+
+          {connections.length > 0 && !medicalInfo && (
+            <AppCard shadow="sm" style={st.medCard}>
+              <Text style={st.muted}>No medical profile on file for this elder yet.</Text>
+            </AppCard>
+          )}
+
+          {medicalInfo && (
+            <AppCard shadow="sm" style={st.medCard}>
+              <Text style={st.blockTitle}>Medical profile</Text>
+              <Text style={st.medLine}>
+                Blood type: {medicalInfo.blood_type?.trim() ? medicalInfo.blood_type : '—'}
+              </Text>
+              <Text style={st.medLine}>Sex: {medicalInfo.sex ?? '—'}</Text>
+              <Text style={st.medLine}>
+                Height / weight:{' '}
+                {medicalInfo.height_cm != null ? `${medicalInfo.height_cm} cm` : '—'} ·{' '}
+                {medicalInfo.weight_kg != null ? `${medicalInfo.weight_kg} kg` : '—'}
+              </Text>
+              <Text style={st.medLine}>
+                Conditions:{' '}
+                {medicalInfo.conditions?.length ? medicalInfo.conditions.join(', ') : 'None recorded'}
+              </Text>
+              <Text style={st.medLine}>
+                Allergies:{' '}
+                {medicalInfo.allergies?.length ? medicalInfo.allergies.join(', ') : 'None recorded'}
+              </Text>
+            </AppCard>
+          )}
+
+          {connections.length > 0 && (
+            <>
+              <Text style={st.apptSectionTitle}>Upcoming appointments</Text>
+              {appointments.length === 0 ? (
+                <Text style={st.muted}>No appointments scheduled.</Text>
+              ) : upcomingAppts.length === 0 ? (
+                <Text style={st.muted}>No upcoming appointments scheduled.</Text>
+              ) : (
+                upcomingAppts.map((a) => (
+                  <AppCard key={a.id} shadow="sm" style={st.apptCard}>
+                    <Text style={st.apptDoctor}>{a.doctor}</Text>
+                    <Text style={st.apptMeta}>
+                      {a.date} at {a.time}
+                      {a.hospital ? ` · ${a.hospital}` : ''}
+                    </Text>
+                    {a.notes ? <Text style={st.apptNotes}>{a.notes}</Text> : null}
+                  </AppCard>
+                ))
+              )}
+              <Text style={st.apptSectionTitle}>Past appointments</Text>
+              {appointments.length === 0 ? null : pastAppts.length === 0 ? (
+                <Text style={st.muted}>No past appointments.</Text>
+              ) : (
+                pastAppts.slice(0, 20).map((a) => (
+                  <AppCard key={a.id} shadow="sm" style={st.apptCard}>
+                    <Text style={st.apptDoctor}>{a.doctor}</Text>
+                    <Text style={st.apptMeta}>
+                      {a.date} at {a.time}
+                    </Text>
+                  </AppCard>
+                ))
+              )}
+            </>
+          )}
+
+          {emergencyContacts.length > 0 && (
+            <>
+              <Text style={st.apptSectionTitle}>Emergency contacts</Text>
+              {emergencyContacts.map((c) => (
+                <AppCard key={c.id} shadow="sm" style={st.apptCard}>
+                  <Text style={st.apptDoctor}>
+                    {c.name}
+                    {c.isPrimary ? ' · Primary' : ''}
+                  </Text>
+                  <Text style={st.apptMeta}>
+                    {c.relation} · {c.phone}
+                  </Text>
+                </AppCard>
+              ))}
+            </>
+          )}
 
           {/* Tab row */}
           <View style={st.tabRow}>
@@ -201,6 +324,16 @@ const st = StyleSheet.create({
 
   title: { ...textStyles.h2, color: colors.text },
   subtitle: { ...textStyles.caption, color: colors.textSecondary, marginTop: 2, marginBottom: spacing.lg },
+
+  medCard: { marginBottom: spacing.md },
+  blockTitle: { ...textStyles.label, color: colors.textMuted, marginBottom: spacing.sm },
+  medLine: { ...textStyles.caption, color: colors.text, marginTop: spacing.xs, lineHeight: 20 },
+  apptSectionTitle: { ...textStyles.h3, color: colors.text, marginTop: spacing.xl, marginBottom: spacing.md },
+  apptCard: { marginBottom: spacing.sm },
+  apptDoctor: { ...textStyles.bodyMedium, fontWeight: '700', color: colors.text },
+  apptMeta: { ...textStyles.tiny, color: colors.textMuted, marginTop: 2 },
+  apptNotes: { ...textStyles.caption, color: colors.textSecondary, marginTop: spacing.xs },
+  muted: { ...textStyles.caption, color: colors.textMuted, marginBottom: spacing.md },
 
   tabRow: { flexDirection: 'row', gap: spacing.sm, marginBottom: spacing.lg },
   tab: {

@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { isConfigured } from '@/config/firebase';
+import { isSupabaseConfigured } from '@/services/supabase';
 import * as emergencyService from '@/services/emergencyService';
 import { fireAndQueue } from '@/services/syncEngine';
 import type { EmergencyContact, AsyncSlice } from './types';
@@ -32,7 +32,7 @@ export const useContactsStore = create<ContactsState>((set, get) => ({
   hydrate: async (uid) => {
     set({ isLoading: true, error: null });
     try {
-      if (isConfigured && uid) {
+      if (isSupabaseConfigured && uid) {
         const contacts = await emergencyService.getContacts(uid);
         await persistLocal(contacts);
         set({ contacts, isLoading: false });

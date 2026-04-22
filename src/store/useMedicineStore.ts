@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { isConfigured } from '@/config/firebase';
+import { isSupabaseConfigured } from '@/services/supabase';
 import * as medService from '@/services/medicineService';
 import * as notif from '@/services/notificationService';
 import { fireAndQueue } from '@/services/syncEngine';
@@ -24,6 +24,8 @@ interface MedicineState extends AsyncSlice {
   addMedicine: (uid: string | null, med: Omit<Medicine, 'id'>) => Promise<void>;
   updateMedicine: (uid: string | null, id: string, patch: Partial<Medicine>) => Promise<void>;
   removeMedicine: (uid: string | null, id: string) => Promise<void>;
+  /** Alias for `removeMedicine` — deletes the reminder locally and on the server. */
+  deleteMedicine: (uid: string | null, id: string) => Promise<void>;
 
   markTaken: (uid: string | null, med: Medicine) => Promise<void>;
   markMissed: (uid: string | null, med: Medicine) => Promise<void>;
@@ -90,7 +92,7 @@ export const useMedicineStore = create<MedicineState>((set, get) => ({
       let doseLogs: DoseLogEntry[];
       let adherence: AdherenceSummary;
 
-      if (isConfigured && uid) {
+      if (isSupabaseConfigured && uid) {
         [medicines, doseLogs, adherence] = await Promise.all([
           medService.getMedicines(uid),
           medService.getRecentDoseLogs(uid, 100),
@@ -127,7 +129,7 @@ export const useMedicineStore = create<MedicineState>((set, get) => ({
   // ─── Add ────────────────────────────────────────────────────
   addMedicine: async (uid, med) => {
     let id: string;
-    if (isConfigured && uid) {
+    if (isSupabaseConfigured && uid) {
       id = await medService.addMedicine(uid, med);
     } else {
       id = 'med-' + Date.now();
@@ -150,12 +152,9 @@ export const useMedicineStore = create<MedicineState>((set, get) => ({
       await fireAndQueue('medicine', 'updateMedicine', [uid, id, patch]);
     }
 
-    // If time or reminderTimes changed, reschedule
-    if (patch.time !== undefined || patch.reminderTimes !== undefined) {
-      const updated = get().medicines.find((m) => m.id === id);
-      if (updated) {
-        notif.rescheduleMedicineReminders(updated).catch(() => {});
-      }
+    const updated = get().medicines.find((m) => m.id === id);
+    if (updated) {
+      notif.rescheduleMedicineReminders(updated).catch(() => {});
     }
   },
 
@@ -168,6 +167,10 @@ export const useMedicineStore = create<MedicineState>((set, get) => ({
     if (uid) {
       await fireAndQueue('medicine', 'deleteMedicine', [uid, id]);
     }
+  },
+
+  deleteMedicine: async (uid, id) => {
+    await get().removeMedicine(uid, id);
   },
 
   // ─── Mark Taken ─────────────────────────────────────────────
@@ -280,7 +283,7 @@ export const useMedicineStore = create<MedicineState>((set, get) => ({
 
   // ─── Refresh Adherence ──────────────────────────────────────
   refreshAdherence: async (uid, days = 7) => {
-    if (isConfigured && uid) {
+    if (isSupabaseConfigured && uid) {
       try {
         const adherence = await medService.getAdherenceRate(uid, days);
         set({ adherence });

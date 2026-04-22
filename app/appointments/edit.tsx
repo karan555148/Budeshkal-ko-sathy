@@ -1,4 +1,4 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useRef } from 'react';
 import { View, Text, StyleSheet, Alert } from 'react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -13,11 +13,14 @@ export default function EditAppointmentScreen() {
   const insets = useSafeAreaInsets();
   const { id } = useLocalSearchParams<{ id: string }>();
   const [loading, setLoading] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const deleteInFlight = useRef(false);
 
   const uid = useAuthStore((s) => s.user)?.uid ?? null;
   const getById = useAppointmentsStore((s) => s.getAppointmentById);
   const updateAppointment = useAppointmentsStore((s) => s.updateAppointment);
   const deleteAppointment = useAppointmentsStore((s) => s.deleteAppointment);
+  const hydrate = useAppointmentsStore((s) => s.hydrate);
 
   const appointment = id ? getById(id) : undefined;
 
@@ -40,20 +43,38 @@ export default function EditAppointmentScreen() {
     [uid, id, updateAppointment, router],
   );
 
-  const handleDelete = useCallback(() => {
-    if (!id) return;
-    Alert.alert('Delete Appointment', 'This action cannot be undone.', [
+  const runDelete = useCallback(async () => {
+    if (!id || deleteInFlight.current) return;
+    deleteInFlight.current = true;
+    setDeleting(true);
+    try {
+      await deleteAppointment(uid, id);
+      await hydrate(uid);
+      Alert.alert('Deleted', 'The appointment was removed.', [
+        { text: 'OK', onPress: () => router.back() },
+      ]);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : 'Could not delete the appointment. Please try again.';
+      Alert.alert('Error', msg);
+    } finally {
+      deleteInFlight.current = false;
+      setDeleting(false);
+    }
+  }, [uid, id, deleteAppointment, hydrate, router]);
+
+  const handleDeletePress = useCallback(() => {
+    if (deleting || loading) return;
+    Alert.alert('Delete Appointment', 'Are you sure you want to delete this appointment?', [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Delete',
         style: 'destructive',
-        onPress: async () => {
-          await deleteAppointment(uid, id);
-          router.back();
+        onPress: () => {
+          void runDelete();
         },
       },
     ]);
-  }, [uid, id, deleteAppointment, router]);
+  }, [deleting, loading, runDelete]);
 
   if (!appointment) {
     return (
@@ -73,6 +94,8 @@ export default function EditAppointmentScreen() {
         onCancel={() => router.back()}
         loading={loading}
         submitLabel="Update Appointment"
+        onDeletePress={handleDeletePress}
+        deleteLoading={deleting}
       />
     </View>
   );

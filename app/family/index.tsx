@@ -13,6 +13,7 @@ import {
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
+import { useTranslation } from 'react-i18next';
 import { AppCard, AvatarBadge, LoadingState, EmptyState, ErrorState } from '@/components/ui';
 import { colors, spacing, textStyles, radius, shadows, layout } from '@/theme';
 import { useFamilyStore, useAuthStore } from '@/store';
@@ -136,6 +137,7 @@ function MemberCard({ member, onCall, onManage }: {
   onCall: () => void;
   onManage: () => void;
 }) {
+  const { t } = useTranslation();
   const roleColor = member.role === 'caretaker' ? colors.primary : colors.textMuted;
   const roleLabel = member.role === 'caretaker' ? 'Caretaker' : 'Viewer';
   const isActive = member.status === 'active';
@@ -158,6 +160,14 @@ function MemberCard({ member, onCall, onManage }: {
               <Text style={[st.roleText, { color: roleColor }]}>{roleLabel}</Text>
             </View>
           </View>
+          {isActive && (
+            <View style={st.memberPhoneRow}>
+              <Ionicons name="call-outline" size={12} color={colors.textMuted} />
+              <Text style={[st.memberPhone, !member.familyPhone?.trim() && st.memberPhoneMuted]}>
+                {member.familyPhone?.trim() ? member.familyPhone : t('profile.phoneNotAvailable')}
+              </Text>
+            </View>
+          )}
           {isActive && (
             <Text style={st.linkedMeta}>
               Status: Linked · {linkedWhen ? formatLinkedDate(linkedWhen) : '—'}
@@ -578,23 +588,34 @@ export default function FamilyScreen() {
           )}
 
           {/* ══════ SETTINGS / TRUST ══════ */}
-          <AppCard shadow="sm" style={st.settingsCard}>
-            <View style={st.settingsRow}>
-              <View style={st.settingsIconWrap}>
-                <Ionicons name="settings-outline" size={20} color={colors.primary} />
-              </View>
-              <View style={st.settingsInfo}>
-                <Text style={st.settingsTitle}>Sharing Preferences</Text>
-                <Text style={st.settingsSub}>Control what data family members can see</Text>
-              </View>
-              <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
-            </View>
-          </AppCard>
+          {isElder ? (
+            <TouchableOpacity
+              activeOpacity={0.75}
+              onPress={() => router.push('/settings')}
+              accessibilityRole="button"
+              accessibilityLabel="Sharing and app settings"
+            >
+              <AppCard shadow="sm" style={st.settingsCard}>
+                <View style={st.settingsRow}>
+                  <View style={st.settingsIconWrap}>
+                    <Ionicons name="settings-outline" size={20} color={colors.primary} />
+                  </View>
+                  <View style={st.settingsInfo}>
+                    <Text style={st.settingsTitle}>Sharing and app settings</Text>
+                    <Text style={st.settingsSub}>Control alerts, privacy, and what family can see</Text>
+                  </View>
+                  <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
+                </View>
+              </AppCard>
+            </TouchableOpacity>
+          ) : null}
 
           <View style={st.trustBadge}>
             <Ionicons name="shield-checkmark" size={16} color={colors.primary} />
             <Text style={st.trustText}>
-              Health data is shared only with family members you've approved. You can revoke access at any time.
+              {isElder
+                ? "Health data is shared only with family members you've approved. You can revoke access at any time."
+                : "You only see data your elder has chosen to share. Manage your own account in Profile & Settings above."}
             </Text>
           </View>
         </ScrollView>
@@ -748,6 +769,9 @@ const st = StyleSheet.create({
   memberName: { ...textStyles.bodyMedium, color: colors.text, fontWeight: '700' },
   memberMetaRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginTop: 2 },
   memberRelation: { ...textStyles.caption, color: colors.primary, fontWeight: '600' },
+  memberPhoneRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, marginTop: spacing.xs },
+  memberPhone: { ...textStyles.tiny, color: colors.textMuted },
+  memberPhoneMuted: { fontStyle: 'italic' as const, opacity: 0.85 },
   linkedMeta: { ...textStyles.tiny, color: colors.textMuted, marginTop: spacing.xs },
   roleBadge: { paddingHorizontal: spacing.sm, paddingVertical: 1, borderRadius: radius.full },
   roleText: { ...textStyles.tiny, fontWeight: '700' },

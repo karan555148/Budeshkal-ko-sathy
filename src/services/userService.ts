@@ -1,23 +1,17 @@
 /**
- * userService.ts — Firestore CRUD for the complete user document.
+ * User document compatibility layer — maps to profile + settings tables.
  *
- * Firestore layout:
- *   users/{uid}              → UserDocument (profile + medicalInfo + settings)
- *   users/{uid}/conditions   → Condition[]
- *   users/{uid}/allergies    → Allergy[]
+ * Medical information now lives in its own `medical_info` table; use
+ * `@/services/medicalService` and `@/store/useMedicalStore` directly for
+ * anything health-related.
+ *
+ * This file is kept for legacy callers (syncEngine registry, authStore,
+ * settings store) that still reference the old method names.
  */
-import {
-  doc,
-  getDoc,
-  setDoc,
-  updateDoc,
-  collection,
-  getDocs,
-  addDoc,
-  deleteDoc,
-  serverTimestamp,
-} from 'firebase/firestore';
-import { db, isConfigured } from '@/config/firebase';
+import { isSupabaseConfigured } from '@/services/supabase';
+import * as profileService from '@/services/profileService';
+import * as medicalService from '@/services/medicalService';
+import type { MedicalInfoInput } from '@/services/medicalService';
 import type {
   UserProfile,
   UserDocument,
@@ -27,17 +21,9 @@ import type {
   Allergy,
 } from '@/store/types';
 
-// ─── Guard ──────────────────────────────────────────────────────
-
-function assertDb(): asserts db is NonNullable<typeof db> {
-  if (!isConfigured || !db)
-    throw new Error('Firestore is not configured.');
-}
-
-// ─── Defaults (shared with demo mode & new registrations) ───────
-
 export const DEFAULT_MEDICAL: MedicalInfo = {
   bloodType: '',
+  sex: '',
   height: '',
   weight: '',
   primaryDoctor: '',
@@ -54,179 +40,144 @@ export const DEFAULT_SETTINGS: AppSettings = {
   fontSize: 'large',
 };
 
-// ═══════════════════════════════════════════════════════════════
-//  USER DOCUMENT  (users/{uid})
-// ═══════════════════════════════════════════════════════════════
+function assertConfigured() {
+  if (!isSupabaseConfigured) throw new Error('Supabase is not configured.');
+}
 
-/**
- * Creates the full user document at registration time.
- * Merges the auth-level profile with default medicalInfo and settings.
- */
 export async function createUserDoc(
   profile: UserProfile,
-  medicalInfo: MedicalInfo = DEFAULT_MEDICAL,
+  _medicalInfo: MedicalInfo = DEFAULT_MEDICAL,
   settings: AppSettings = DEFAULT_SETTINGS,
 ): Promise<UserDocument> {
-  assertDb();
-  const userDoc: Omit<UserDocument, 'createdAt'> & { createdAt: any } = {
-    ...profile,
-    medicalInfo,
-    settings,
-    createdAt: serverTimestamp(),
-  };
-  await setDoc(doc(db, 'users', profile.uid), userDoc);
-  return { ...profile, medicalInfo, settings };
-}
-
-/**
- * Fetches the complete user document.
- * Returns null when the document doesn't exist.
- */
-export async function getUserDoc(uid: string): Promise<UserDocument | null> {
-  assertDb();
-  const snap = await getDoc(doc(db, 'users', uid));
-  if (!snap.exists()) return null;
-  const data = snap.data();
+  assertConfigured();
+  await profileService.createProfile({
+    id: profile.uid,
+    full_name: profile.displayName,
+    phone: profile.phone ?? '',
+    email: profile.email,
+    role: profile.role ?? 'elderly',
+    dob: profile.dob ?? null,
+    district: profile.district ?? null,
+    language: profile.language ?? 'ne',
+    photo_url: profile.photoURL ?? null,
+  });
+  await profileService.upsertSettings(profile.uid, settings);
   return {
-    ...data,
-    uid,
-    medicalInfo: data.medicalInfo ?? DEFAULT_MEDICAL,
-    settings: data.settings ?? DEFAULT_SETTINGS,
-  } as UserDocument;
+    ...profile,
+    medicalInfo: DEFAULT_MEDICAL,
+    settings,
+  };
 }
 
-/**
- * Returns only the UserProfile portion (no medicalInfo/settings).
- */
+export async function getUserDoc(uid: string): Promise<UserDocument | null> {
+  assertConfigured();
+  const row = await profileService.getProfileById(uid);
+  if (!row) return null;
+  const profile = profileService.profileRowToUserProfile(row);
+  const [settings, med] = await Promise.all([
+    profileService.getSettingsForUser(uid),
+    medicalService.getMedicalInfo(uid).catch(() => null),
+  ]);
+  return {
+    ...profile,
+    medicalInfo: medRowToLegacyShape(med),
+    settings,
+  };
+}
+
 export async function getUserProfile(uid: string): Promise<UserProfile | null> {
-  const full = await getUserDoc(uid);
-  if (!full) return null;
-  const { medicalInfo: _m, settings: _s, ...profile } = full;
-  return profile;
+  assertConfigured();
+  const row = await profileService.getProfileById(uid);
+  return row ? profileService.profileRowToUserProfile(row) : null;
 }
 
-/**
- * Shallow-merge updates into the user document's top-level fields.
- */
-export async function updateUserProfile(
-  uid: string,
-  data: Partial<UserProfile>,
-): Promise<void> {
-  assertDb();
-  await updateDoc(doc(db, 'users', uid), {
-    ...data,
-    updatedAt: serverTimestamp(),
+export async function updateUserProfile(uid: string, data: Partial<UserProfile>): Promise<void> {
+  assertConfigured();
+  await profileService.updateProfile(uid, {
+    full_name: data.displayName,
+    phone: data.phone,
+    email: data.email,
+    dob: data.dob,
+    district: data.district,
+    language: data.language,
+    photo_url: data.photoURL,
   });
 }
 
-// ═══════════════════════════════════════════════════════════════
-//  MEDICAL INFO  (embedded in user doc)
-// ═══════════════════════════════════════════════════════════════
+function medRowToLegacyShape(
+  row: Awaited<ReturnType<typeof medicalService.getMedicalInfo>>,
+): MedicalInfo {
+  if (!row) return { ...DEFAULT_MEDICAL };
+  return {
+    bloodType: row.blood_type ?? '',
+    sex: row.sex ?? '',
+    height: row.height_cm != null ? `${row.height_cm} cm` : '',
+    weight: row.weight_kg != null ? `${row.weight_kg} kg` : '',
+    primaryDoctor: '',
+  };
+}
 
+/** @deprecated Use `useMedicalStore` directly. */
 export async function getMedicalInfo(uid: string): Promise<MedicalInfo> {
-  assertDb();
-  const snap = await getDoc(doc(db, 'users', uid));
-  if (!snap.exists()) return DEFAULT_MEDICAL;
-  return (snap.data() as any).medicalInfo ?? DEFAULT_MEDICAL;
+  if (!isSupabaseConfigured) return DEFAULT_MEDICAL;
+  const row = await medicalService.getMedicalInfo(uid).catch(() => null);
+  return medRowToLegacyShape(row);
 }
 
-export async function updateMedicalInfo(
-  uid: string,
-  info: Partial<MedicalInfo>,
-): Promise<void> {
-  assertDb();
-  const ref = doc(db, 'users', uid);
-  const snap = await getDoc(ref);
-  const existing: MedicalInfo =
-    snap.exists() ? ((snap.data() as any).medicalInfo ?? DEFAULT_MEDICAL) : DEFAULT_MEDICAL;
-  await updateDoc(ref, {
-    medicalInfo: { ...existing, ...info },
-    updatedAt: serverTimestamp(),
-  });
+/** @deprecated Use `useMedicalStore` directly. Kept for syncEngine compat. */
+export async function updateMedicalInfo(uid: string, info: Partial<MedicalInfo>): Promise<void> {
+  assertConfigured();
+  const patch: MedicalInfoInput = {};
+  if (info.bloodType !== undefined) {
+    const v = info.bloodType.trim();
+    patch.bloodType = v.length ? v : null;
+  }
+  if (info.sex !== undefined) {
+    const v = info.sex.trim();
+    if (v === 'male' || v === 'female' || v === 'other' || v === 'prefer_not_to_say') {
+      patch.sex = v;
+    } else {
+      patch.sex = null;
+    }
+  }
+  if (info.height !== undefined) {
+    const digits = info.height.replace(/\D/g, '');
+    patch.heightCm = digits.length ? parseInt(digits, 10) : null;
+  }
+  if (info.weight !== undefined) {
+    const digits = info.weight.replace(/\D/g, '');
+    patch.weightKg = digits.length ? parseInt(digits, 10) : null;
+  }
+  if (Object.keys(patch).length > 0) {
+    await medicalService.upsertMedicalInfo(uid, patch);
+  }
 }
-
-// ═══════════════════════════════════════════════════════════════
-//  SETTINGS  (embedded in user doc)
-// ═══════════════════════════════════════════════════════════════
 
 export async function getSettings(uid: string): Promise<AppSettings> {
-  assertDb();
-  const snap = await getDoc(doc(db, 'users', uid));
-  if (!snap.exists()) return DEFAULT_SETTINGS;
-  return (snap.data() as any).settings ?? DEFAULT_SETTINGS;
+  assertConfigured();
+  return profileService.getSettingsForUser(uid);
 }
 
-export async function updateSettings(
-  uid: string,
-  patch: Partial<AppSettings>,
-): Promise<void> {
-  assertDb();
-  const ref = doc(db, 'users', uid);
-  const snap = await getDoc(ref);
-  const existing: AppSettings =
-    snap.exists() ? ((snap.data() as any).settings ?? DEFAULT_SETTINGS) : DEFAULT_SETTINGS;
-  await updateDoc(ref, {
-    settings: { ...existing, ...patch },
-    updatedAt: serverTimestamp(),
-  });
+export async function updateSettings(uid: string, patch: Partial<AppSettings>): Promise<void> {
+  assertConfigured();
+  await profileService.upsertSettings(uid, patch);
 }
 
-// ═══════════════════════════════════════════════════════════════
-//  CONDITIONS  (subcollection users/{uid}/conditions)
-// ═══════════════════════════════════════════════════════════════
+// ─── Conditions / allergies are now arrays on medical_info ────────
+// These are kept as no-ops only so the syncEngine registry stays
+// typed. The store writes through medicalService directly.
 
-export async function getConditions(uid: string): Promise<Condition[]> {
-  assertDb();
-  const snap = await getDocs(collection(db, 'users', uid, 'conditions'));
-  return snap.docs.map((d) => ({ id: d.id, ...d.data() } as Condition));
+export async function getConditions(_uid: string): Promise<Condition[]> {
+  return [];
 }
-
-export async function addCondition(
-  uid: string,
-  condition: Omit<Condition, 'id'>,
-): Promise<string> {
-  assertDb();
-  const ref = await addDoc(
-    collection(db, 'users', uid, 'conditions'),
-    condition,
-  );
-  return ref.id;
+export async function addCondition(_uid: string, _condition: Omit<Condition, 'id'>): Promise<string> {
+  return '';
 }
-
-export async function removeCondition(
-  uid: string,
-  conditionId: string,
-): Promise<void> {
-  assertDb();
-  await deleteDoc(doc(db, 'users', uid, 'conditions', conditionId));
+export async function removeCondition(_uid: string, _conditionId: string): Promise<void> {}
+export async function getAllergies(_uid: string): Promise<Allergy[]> {
+  return [];
 }
-
-// ═══════════════════════════════════════════════════════════════
-//  ALLERGIES  (subcollection users/{uid}/allergies)
-// ═══════════════════════════════════════════════════════════════
-
-export async function getAllergies(uid: string): Promise<Allergy[]> {
-  assertDb();
-  const snap = await getDocs(collection(db, 'users', uid, 'allergies'));
-  return snap.docs.map((d) => ({ id: d.id, ...d.data() } as Allergy));
+export async function addAllergy(_uid: string, _allergy: Omit<Allergy, 'id'>): Promise<string> {
+  return '';
 }
-
-export async function addAllergy(
-  uid: string,
-  allergy: Omit<Allergy, 'id'>,
-): Promise<string> {
-  assertDb();
-  const ref = await addDoc(
-    collection(db, 'users', uid, 'allergies'),
-    allergy,
-  );
-  return ref.id;
-}
-
-export async function removeAllergy(
-  uid: string,
-  allergyId: string,
-): Promise<void> {
-  assertDb();
-  await deleteDoc(doc(db, 'users', uid, 'allergies', allergyId));
-}
+export async function removeAllergy(_uid: string, _allergyId: string): Promise<void> {}

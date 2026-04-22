@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { isConfigured } from '@/config/firebase';
+import { isSupabaseConfigured } from '@/services/supabase';
 import * as apptService from '@/services/appointmentService';
 import { deriveBillingSummary } from '@/services/appointmentService';
 import { fireAndQueue } from '@/services/syncEngine';
@@ -8,6 +8,7 @@ import {
   scheduleAppointmentReminders,
   cancelAppointmentReminders,
   rescheduleAppointmentReminders,
+  rescheduleAllAppointmentReminders,
 } from '@/services/notificationService';
 import type {
   Appointment,
@@ -91,38 +92,45 @@ export const useAppointmentsStore = create<AppointmentsState>((set, get) => ({
   hydrate: async (uid) => {
     set({ isLoading: true, error: null });
     try {
-      if (isConfigured && uid) {
+      if (isSupabaseConfigured && uid) {
         const [appointments, bills] = await Promise.all([
           apptService.getAllAppointments(uid),
           apptService.getBills(uid),
         ]);
         await persistLocal({ appointments, bills });
         set({ appointments, bills, isLoading: false });
+        rescheduleAllAppointmentReminders(appointments).catch(() => {});
         return;
       }
 
       const json = await AsyncStorage.getItem(APPTS_KEY);
       if (json) {
         const d = JSON.parse(json);
+        const appointments = d.appointments ?? [];
         set({
-          appointments: d.appointments ?? [],
+          appointments,
           bills: d.bills ?? [],
           isLoading: false,
         });
+        rescheduleAllAppointmentReminders(appointments).catch(() => {});
       } else {
         set({ appointments: [], bills: [], isLoading: false });
+        rescheduleAllAppointmentReminders([]).catch(() => {});
       }
     } catch {
       const json = await AsyncStorage.getItem(APPTS_KEY).catch(() => null);
       if (json) {
         const d = JSON.parse(json);
+        const appointments = d.appointments ?? [];
         set({
-          appointments: d.appointments ?? [],
+          appointments,
           bills: d.bills ?? [],
           isLoading: false,
         });
+        rescheduleAllAppointmentReminders(appointments).catch(() => {});
       } else {
         set({ appointments: [], bills: [], isLoading: false, error: 'Failed to load appointments' });
+        rescheduleAllAppointmentReminders([]).catch(() => {});
       }
     }
   },
@@ -180,6 +188,8 @@ export const useAppointmentsStore = create<AppointmentsState>((set, get) => ({
     }));
     const { appointments, bills } = get();
     await persistLocal({ appointments, bills });
+
+    cancelAppointmentReminders(id).catch(() => {});
 
     if (uid) await fireAndQueue('appointments', 'completeAppointment', [uid, id]);
   },

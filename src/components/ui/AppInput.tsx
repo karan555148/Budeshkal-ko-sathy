@@ -21,7 +21,8 @@ interface AppInputProps extends TextInputProps {
   containerStyle?: ViewStyle;
 }
 
-const PASSWORD_HIT_SLOP = { top: 14, bottom: 14, left: 14, right: 14 };
+/** Do not extend left — that overlaps the TextInput and steals taps on iOS. */
+const PASSWORD_TOGGLE_HIT_SLOP = { top: 14, bottom: 14, left: 0, right: 14 };
 
 /** WebKit/Chromium autofill paints fields yellow; inset fill keeps our surface color and focus/taps reliable. */
 const WEB_AUTOFILL_MASK =
@@ -68,7 +69,13 @@ export function AppInput({
 
         <TextInput
           {...rest}
-          style={[styles.input, WEB_AUTOFILL_MASK, { fontSize: scaledFontSize(16, fontScale) }, style]}
+          style={[
+            styles.input,
+            isPassword && styles.inputWithPasswordToggle,
+            WEB_AUTOFILL_MASK,
+            { fontSize: scaledFontSize(16, fontScale) },
+            style,
+          ]}
           placeholderTextColor={colors.textMuted}
           underlineColorAndroid="transparent"
           onFocus={(e) => {
@@ -86,8 +93,9 @@ export function AppInput({
 
         {isPassword && (
           <TouchableOpacity
+            style={styles.passwordToggle}
             onPress={() => setObscure(!obscure)}
-            hitSlop={PASSWORD_HIT_SLOP}
+            hitSlop={PASSWORD_TOGGLE_HIT_SLOP}
             accessibilityRole="button"
             accessibilityLabel={obscure ? 'Show password' : 'Hide password'}
           >
@@ -137,10 +145,21 @@ const styles = StyleSheet.create({
   },
   input: {
     flex: 1,
+    minWidth: 0,
     ...textStyles.body,
     color: colors.text,
     backgroundColor: colors.surface,
     paddingVertical: spacing.md,
+  },
+  /** Keeps the typing area clearly separate from the toggle; toggle stays flexShrink:0. */
+  inputWithPasswordToggle: {
+    paddingRight: spacing.xs,
+  },
+  passwordToggle: {
+    flexShrink: 0,
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginLeft: spacing.xs,
   },
   errorRow: {
     flexDirection: 'row',

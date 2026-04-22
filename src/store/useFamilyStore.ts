@@ -1,7 +1,9 @@
 import { create } from 'zustand';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { isConfigured } from '@/config/firebase';
+import { isSupabaseConfigured } from '@/services/supabase';
 import * as familyService from '@/services/familyService';
+import { useContactStore } from '@/store/useContactStore';
+import { useContactsStore } from '@/store/useContactsStore';
 import * as inviteService from '@/services/inviteService';
 import { fireAndQueue } from '@/services/syncEngine';
 import type {
@@ -98,7 +100,7 @@ export const useFamilyStore = create<FamilyState>((set, get) => ({
   hydrate: async (uid) => {
     set({ isLoading: true, error: null });
     try {
-      if (isConfigured && uid) {
+      if (isSupabaseConfigured && uid) {
         let pendingInv: InviteCodeRecord | null = null;
         try {
           pendingInv = await inviteService.getActiveInviteCodeForElderly(uid);
@@ -271,6 +273,13 @@ export const useFamilyStore = create<FamilyState>((set, get) => ({
       }));
       const { members, connections, elderSummaries, activeInviteCode } = get();
       await persistLocal({ members, connections, elderSummaries, activeInviteCode });
+      try {
+        // Server already ran sync in familyService.linkWithInviteCode; refresh local caches.
+        await useContactStore.getState().fetchContacts(family.uid);
+        await useContactsStore.getState().hydrate(family.uid);
+      } catch {
+        /* DB sync is best-effort; link already persisted */
+      }
       return link;
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : inviteService.INVITE_ERROR_MESSAGES.NETWORK;

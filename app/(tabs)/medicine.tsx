@@ -77,11 +77,12 @@ function DateChip({ day, date, isToday, selected, onPress }: {
   );
 }
 
-function MedicineCard({ med, onTake, onSnooze, onMissed }: {
+function MedicineCard({ med, onTake, onSnooze, onMissed, onEdit }: {
   med: Medicine;
   onTake: () => void;
   onSnooze: () => void;
   onMissed: () => void;
+  onEdit: () => void;
 }) {
   const { t } = useTranslation();
   const cfg = STATUS_CONFIG[med.status];
@@ -92,7 +93,13 @@ function MedicineCard({ med, onTake, onSnooze, onMissed }: {
 
   return (
     <AppCard shadow="md" accessibilityLabel={a11yLabel}>
-      <View style={st.medTop}>
+      <TouchableOpacity
+        style={st.medTop}
+        onPress={onEdit}
+        activeOpacity={0.85}
+        accessibilityRole="button"
+        accessibilityLabel={`${a11yLabel}. Tap to edit`}
+      >
         <View style={[st.medIconWrap, { backgroundColor: cfg.bg }]}>
           <Ionicons name={medIcon(med.purpose)} size={22} color={cfg.color} />
         </View>
@@ -119,7 +126,7 @@ function MedicineCard({ med, onTake, onSnooze, onMissed }: {
             <Text style={[st.statusText, { color: cfg.color }]} maxFontSizeMultiplier={1.4}>{t(cfg.labelKey)}</Text>
           </View>
         </View>
-      </View>
+      </TouchableOpacity>
 
       {isActionable && (
         <View style={st.actionsRow}>
@@ -351,6 +358,7 @@ export default function MedicineScreen() {
                     onTake={() => handleTake(med)}
                     onSnooze={() => handleSnooze(med)}
                     onMissed={() => handleMissed(med)}
+                    onEdit={() => router.push({ pathname: '/medicine/edit', params: { id: med.id } })}
                   />
                 ))}
               </View>

@@ -268,6 +268,7 @@ export default function SOSScreen() {
         user?.uid ?? null,
         user?.displayName ?? 'User',
         contacts,
+        user?.phone,
       );
 
       // Update location state from the SOS result
@@ -284,6 +285,9 @@ export default function SOSScreen() {
 
       const summaryParts: string[] = [];
       if (result.smsSent) summaryParts.push('SMS sent to contacts');
+      if (user?.phone?.trim()) {
+        summaryParts.push(`Your registered number was included in the SMS: ${user.phone.trim()}`);
+      }
       if (result.notificationSent) summaryParts.push('Notification dispatched');
       if (result.alertId) summaryParts.push('Alert logged to cloud');
       if (result.address) summaryParts.push(`Location: ${result.address}`);
@@ -330,16 +334,23 @@ export default function SOSScreen() {
             Alert.alert('No Contacts', 'Please add an emergency contact first.');
             break;
           }
-          Alert.alert('Call Family', `Call ${primary.name} (${primary.phone})?`, [
-            { text: 'Cancel', style: 'cancel' },
-            { text: 'Call', onPress: () => emergencyService.callContact(primary.phone) },
-          ]);
+          const reg = user?.phone?.trim();
+          Alert.alert(
+            'Call Family',
+            reg
+              ? `Call ${primary.name} (${primary.phone})?\n\nYour registered app number: ${reg}\n(Also included when you send SOS SMS.)`
+              : `Call ${primary.name} (${primary.phone})?`,
+            [
+              { text: 'Cancel', style: 'cancel' },
+              { text: 'Call', onPress: () => emergencyService.callContact(primary.phone) },
+            ],
+          );
           break;
         }
 
         case 'location': {
           const userName = user?.displayName ?? 'User';
-          const result = await emergencyService.shareLocation(contacts, userName);
+          const result = await emergencyService.shareLocation(contacts, userName, user?.phone);
           if (result.location) {
             setLoc({
               status: 'ready',
@@ -374,6 +385,8 @@ export default function SOSScreen() {
             }
 
             let body = `Emergency: I need help.\n`;
+            const regLine = emergencyService.registeredPhoneSmsLine(user?.phone);
+            if (regLine) body += `\n${regLine}`;
             if (loc.coords) {
               body += `\nMy location: ${locationService.getGoogleMapsUrl(loc.coords.latitude, loc.coords.longitude)}`;
               if (loc.address) body += `\n${loc.address}`;
@@ -400,10 +413,11 @@ export default function SOSScreen() {
             if (available) {
               const phone = primary.phone.replace(/\s/g, '');
               const userName = user?.displayName ?? 'User';
-              await SMS.sendSMSAsync(
-                [phone],
-                `${userName} may have missed a medication dose. Please check in on them.\n\nSent via Budeshkal ko Sathy`,
-              );
+              const regLine = emergencyService.registeredPhoneSmsLine(user?.phone);
+              let missedBody = `${userName} may have missed a medication dose. Please check in on them.`;
+              if (regLine) missedBody += `\n\n${regLine}`;
+              missedBody += '\n\nSent via Budeshkal ko Sathy';
+              await SMS.sendSMSAsync([phone], missedBody);
             } else {
               Alert.alert(
                 'Missed Dose Alert',
@@ -423,12 +437,22 @@ export default function SOSScreen() {
 
   // ─── Contact actions ─────────────────────────────────────────
 
-  const handleCall = useCallback((phone: string) => {
-    Alert.alert('Call Contact', `Dial ${phone}?`, [
-      { text: 'Cancel', style: 'cancel' },
-      { text: 'Call', onPress: () => emergencyService.callContact(phone) },
-    ]);
-  }, []);
+  const handleCall = useCallback(
+    (phone: string) => {
+      const reg = user?.phone?.trim();
+      Alert.alert(
+        'Call Contact',
+        reg
+          ? `Dial ${phone}?\n\nYour registered app number: ${reg}`
+          : `Dial ${phone}?`,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Call', onPress: () => emergencyService.callContact(phone) },
+        ],
+      );
+    },
+    [user?.phone],
+  );
 
   const handleMessage = useCallback((contact: EmergencyContact) => {
     (async () => {
@@ -441,6 +465,8 @@ export default function SOSScreen() {
         }
         const phone = contact.phone.replace(/\s/g, '');
         let body = 'I need help. Please contact me immediately.';
+        const regLine = emergencyService.registeredPhoneSmsLine(user?.phone);
+        if (regLine) body += `\n\n${regLine}`;
         if (loc.coords) {
           body += `\n\nMy location: ${locationService.getGoogleMapsUrl(loc.coords.latitude, loc.coords.longitude)}`;
         }
@@ -450,7 +476,7 @@ export default function SOSScreen() {
         Alert.alert('Error', 'Could not open SMS composer.');
       }
     })();
-  }, [loc]);
+  }, [loc, user?.phone]);
 
   // ─── Derived state ───────────────────────────────────────────
 
@@ -493,6 +519,21 @@ export default function SOSScreen() {
               <Ionicons name="shield-checkmark" size={18} color={colors.primary} />
             </View>
           </View>
+
+          <AppCard shadow="sm" style={st.regCard}>
+            <View style={st.regRow}>
+              <View style={st.regIconWrap}>
+                <Ionicons name="phone-portrait-outline" size={22} color={colors.info} />
+              </View>
+              <View style={st.regTextCol}>
+                <Text style={st.regLabel}>{t('sos.registeredNumber')}</Text>
+                <Text style={st.regValue} selectable>
+                  {user?.phone?.trim() ? user.phone.trim() : t('sos.registeredNumberMissing')}
+                </Text>
+              </View>
+            </View>
+            <Text style={st.regHint}>{t('sos.registeredNumberHint')}</Text>
+          </AppCard>
 
           {/* ══════ SOS BUTTON AREA ══════ */}
           <View style={st.sosSection}>
@@ -697,12 +738,15 @@ export default function SOSScreen() {
             </View>
             <TouchableOpacity
               style={st.dialBtn}
-              onPress={() =>
-                Alert.alert('Emergency Numbers', '102 — Ambulance\n100 — Police\n101 — Fire', [
+              onPress={() => {
+                const reg = user?.phone?.trim();
+                const lines = ['102 — Ambulance', '100 — Police', '101 — Fire'];
+                if (reg) lines.push('', `Your registered number: ${reg}`);
+                Alert.alert('Emergency Numbers', lines.join('\n'), [
                   { text: 'Close' },
                   { text: 'Call 102', onPress: () => Linking.openURL('tel:102') },
-                ])
-              }
+                ]);
+              }}
               activeOpacity={0.7}
             >
               <Ionicons name="call" size={16} color={colors.white} />
@@ -774,6 +818,26 @@ const st = StyleSheet.create({
     backgroundColor: colors.primaryMuted,
     alignItems: 'center', justifyContent: 'center',
   },
+
+  regCard: {
+    marginBottom: spacing.lg,
+    backgroundColor: colors.infoLight,
+    borderLeftWidth: 4,
+    borderLeftColor: colors.info,
+  },
+  regRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  regIconWrap: {
+    width: 44,
+    height: 44,
+    borderRadius: 12,
+    backgroundColor: colors.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  regTextCol: { flex: 1 },
+  regLabel: { ...textStyles.tiny, color: colors.textMuted, fontWeight: '700', letterSpacing: 0.5 },
+  regValue: { ...textStyles.bodyMedium, color: colors.text, fontWeight: '800', marginTop: 4 },
+  regHint: { ...textStyles.tiny, color: colors.textSecondary, marginTop: spacing.sm, lineHeight: 18 },
 
   sosSection: { alignItems: 'center', marginBottom: spacing['2xl'], paddingVertical: spacing.xl },
 

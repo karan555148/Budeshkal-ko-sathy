@@ -12,8 +12,8 @@ import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AppCard, AppButton, AppInput } from '@/components/ui';
 import { colors, spacing, textStyles, radius, shadows, layout } from '@/theme';
-import { isConfigured } from '@/config/firebase';
-import { useAuthStore, useFamilyStore } from '@/store';
+import { isSupabaseConfigured } from '@/services/supabase';
+import { useAuthStore, useFamilyStore, useFamilySharedDataStore } from '@/store';
 import * as inviteService from '@/services/inviteService';
 import type { InviteCodeRecord } from '@/store/types';
 import { useFamilyLogout } from '@/hooks/useFamilyLogout';
@@ -32,6 +32,7 @@ export default function LinkElderlyScreen() {
   const linkFamilyWithInviteCode = useFamilyStore((s) => s.linkFamilyWithInviteCode);
   const hydrateFamily = useFamilyStore((s) => s.hydrate);
   const fetchElderSummary = useFamilyStore((s) => s.fetchElderSummary);
+  const fetchSharedData = useFamilySharedDataStore((s) => s.fetchSharedData);
   const { logout, isLoggingOut } = useFamilyLogout();
 
   const [code, setCode] = useState('');
@@ -51,7 +52,7 @@ export default function LinkElderlyScreen() {
 
   const handleValidate = useCallback(async () => {
     setLocalError(null);
-    if (!isConfigured) {
+    if (!isSupabaseConfigured) {
       setLocalError(inviteService.INVITE_ERROR_MESSAGES.CONFIG);
       return;
     }
@@ -91,7 +92,10 @@ export default function LinkElderlyScreen() {
         return;
       }
       await hydrateFamily(user.uid);
-      await fetchElderSummary(link.elderUid, link.role);
+      await Promise.all([
+        fetchElderSummary(link.elderUid, link.role),
+        fetchSharedData(user.uid),
+      ]);
       Alert.alert('Success', 'Account linked successfully.', [
         {
           text: 'OK',
@@ -104,7 +108,7 @@ export default function LinkElderlyScreen() {
     } finally {
       setLinking(false);
     }
-  }, [user, preview, code, linkFamilyWithInviteCode, hydrateFamily, fetchElderSummary, router]);
+  }, [user, preview, code, linkFamilyWithInviteCode, hydrateFamily, fetchElderSummary, fetchSharedData, router]);
 
   const goBackToEnter = useCallback(() => {
     setStep('enter');
@@ -134,14 +138,19 @@ export default function LinkElderlyScreen() {
     <KeyboardAvoidingView
       style={styles.root}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      keyboardVerticalOffset={insets.top + 8}
+      /* Screen content already sits below the stack header; extra offset misaligns taps on iOS */
+      keyboardVerticalOffset={0}
     >
       <ScrollView
+        style={styles.flex}
         contentContainerStyle={[
           styles.scroll,
           { paddingBottom: insets.bottom + layout.screenPaddingBottom },
         ]}
-        keyboardShouldPersistTaps="handled"
+        keyboardShouldPersistTaps="always"
+        automaticallyAdjustKeyboardInsets={Platform.OS === 'ios'}
+        showsVerticalScrollIndicator={false}
+        keyboardDismissMode="on-drag"
       >
         <Text style={styles.title}>Link Elderly Account</Text>
         <Text style={styles.desc}>
@@ -151,8 +160,8 @@ export default function LinkElderlyScreen() {
 
         {step === 'enter' && (
           <>
-            <Text style={styles.label}>Invite Code</Text>
             <AppInput
+              label="INVITE CODE"
               value={code}
               onChangeText={(t) => {
                 setCode(t);
@@ -161,6 +170,8 @@ export default function LinkElderlyScreen() {
               placeholder="Enter invite code (e.g. ELD-XXXXXX)"
               autoCapitalize="characters"
               autoCorrect={false}
+              autoComplete="off"
+              textContentType="none"
               containerStyle={styles.inputWrap}
             />
             {localError ? <Text style={styles.error}>{localError}</Text> : null}
@@ -220,11 +231,11 @@ export default function LinkElderlyScreen() {
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.background },
+  flex: { flex: 1 },
   scroll: { paddingHorizontal: layout.screenPaddingH, paddingTop: spacing.lg },
   center: { flex: 1, justifyContent: 'center' },
   title: { ...textStyles.h2, color: colors.text, marginBottom: spacing.sm },
   desc: { ...textStyles.body, color: colors.textMuted, lineHeight: 22, marginBottom: spacing.xl },
-  label: { ...textStyles.label, color: colors.text, marginBottom: spacing.sm },
   inputWrap: { marginBottom: spacing.sm },
   error: { ...textStyles.caption, color: colors.error, marginBottom: spacing.md },
   primaryBtn: { marginTop: spacing.md },

@@ -13,7 +13,8 @@ export default function MedicineStackLayout() {
         animation: 'slide_from_right',
       }}
     >
-      <Stack.Screen name="add" options={{ title: 'Add Medicine' }} />
+      <Stack.Screen name="add" options={{ headerShown: false, title: 'Add Medicine' }} />
+      <Stack.Screen name="edit" options={{ headerShown: false, title: 'Edit Medicine' }} />
       <Stack.Screen name="[id]" options={{ title: 'Medicine Details' }} />
     </Stack>
   );
