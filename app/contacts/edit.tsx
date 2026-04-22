@@ -51,7 +51,7 @@ export default function EditContactScreen() {
         <EmptyState
           icon="alert-circle-outline"
           title="Contact Not Found"
-          subtitle="This contact may have been deleted."
+          message="This contact may have been deleted."
         />
       </ScreenContainer>
     );

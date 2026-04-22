@@ -49,7 +49,7 @@ export function SyncStatusBar() {
     }).start();
   }, [visible]);
 
-  if (!visible && syncStatus === 'idle' && networkStatus !== 'offline') {
+  if (!visible && syncStatus === 'idle') {
     return null;
   }
 

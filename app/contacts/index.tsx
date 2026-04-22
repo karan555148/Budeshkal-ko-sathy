@@ -125,7 +125,7 @@ export default function ContactsListScreen() {
         <EmptyState
           icon="people-outline"
           title="No contacts yet"
-          subtitle="Link a family account with an invite code to see them here, or add emergency contacts for SOS alerts."
+          message="Link a family account with an invite code to see them here, or add emergency contacts for SOS alerts."
         />
       ) : (
         <>
@@ -204,7 +204,7 @@ export default function ContactsListScreen() {
         <EmptyState
           icon="medical-outline"
           title="No emergency contacts"
-          subtitle="Add people to notify when you trigger SOS (separate from your linked family account)."
+          message="Add people to notify when you trigger SOS (separate from your linked family account)."
         />
       )}
 
